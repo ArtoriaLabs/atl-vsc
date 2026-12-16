@@ -1,0 +1,196 @@
+{
+    "name": "Artoria",
+    "scopeName": "source.atl",
+    "patterns": [
+        {
+            "begin": "//",
+            "end": "$",
+            "name": "comment.line.double-slash.atl"
+        },
+        {
+            "begin": "/\\*",
+            "end": "\\*/",
+            "name": "comment.block.atl"
+        },
+        {
+            "begin": "\\bf\"",
+            "end": "\"|$",
+            "name": "string.quoted.double.interpolated.atl",
+            "patterns": [
+                {
+                    "name": "constant.character.escape.atl",
+                    "match": "\\\\(?:x\\h{2}|u\\h{4}|U\\h{8}|.)"
+                },
+                {
+                    "name": "constant.character.escape.atl",
+                    "match": "\\{\\{|\\}\\}"
+                },
+                {
+                    "begin": "\\{",
+                    "end": "\\}",
+                    "beginCaptures": {
+                        "0": {
+                            "name": "punctuation.section.embedded.begin.atl"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.section.embedded.end.atl"
+                        }
+                    },
+                    "contentName": "meta.embedded.inline.atl",
+                    "patterns": [
+                        {
+                            "include": "#braces"
+                        },
+                        {
+                            "include": "$self"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "begin": "\"",
+            "end": "\"|$",
+            "name": "string.quoted.double.atl",
+            "patterns": [
+                {
+                    "name": "constant.character.escape.atl",
+                    "match": "\\\\(?:x\\h{2}|u\\h{4}|U\\h{8}|.)"
+                }
+            ]
+        },
+        {
+            "begin": "'",
+            "end": "'|$",
+            "name": "string.quoted.single.atl",
+            "patterns": [
+                {
+                    "name": "constant.character.escape.atl",
+                    "match": "\\\\(?:x\\h{2}|u\\h{4}|U\\h{8}|.)"
+                }
+            ]
+        },
+        {
+            "begin": "`",
+            "end": "`",
+            "name": "string.quoted.other.raw.atl"
+        },
+        {
+            "match": "^\\s*(#(?:global_)?(?:define|undef)|#ifn?def)\\b\\s*([a-zA-Z_]\\w*)?",
+            "captures": {
+                "1": {
+                    "name": "keyword.control.directive.atl"
+                },
+                "2": {
+                    "name": "entity.name.function.preprocessor.atl"
+                }
+            }
+        },
+        {
+            "name": "keyword.control.directive.atl",
+            "match": "^\\s*#(?:platform|else|endif)\\b|\\\\$"
+        },
+        {
+            "name": "entity.name.function.decorator.atl",
+            "match": "@[a-zA-Z_]\\w*(?:\\.[a-zA-Z_]\\w*)*"
+        },
+        {
+            "match": "\\b(class|struct|interface|type|oneof|enum|bitflags)\\s+([a-zA-Z_]\\w*)",
+            "captures": {
+                "1": {
+                    "name": "storage.type.atl"
+                },
+                "2": {
+                    "name": "entity.name.type.atl"
+                }
+            }
+        },
+        {
+            "match": "\\b(func)\\s+([a-zA-Z_]\\w*)",
+            "captures": {
+                "1": {
+                    "name": "storage.type.function.atl"
+                },
+                "2": {
+                    "name": "entity.name.function.atl"
+                }
+            }
+        },
+        {
+            "name": "keyword.control.import.atl",
+            "match": "\\b(?:import|from|export|as)\\b|^\\s*(?:module|require)\\b"
+        },
+        {
+            "name": "keyword.control.atl",
+            "match": "(?<!\\.)\\b(?:return_err|return|if|else|for|while|break|continue|defer|switch|case|default|in|is)\\b|=>"
+        },
+        {
+            "name": "storage.type.atl",
+            "match": "\\b(?:func|var|const|static)\\b"
+        },
+        {
+            "name": "constant.language.atl",
+            "match": "\\b(?:true|false|null)\\b"
+        },
+        {
+            "name": "variable.language.atl",
+            "match": "\\b(?:this|base|_)\\b"
+        },
+        {
+            "name": "constant.numeric.atl",
+            "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[Ee][+-]?[0-9][0-9_]*)?)\\b"
+        },
+        {
+            "name": "entity.name.type.atl",
+            "match": "\\b(?:u?int(?:8|16|32|64)|float(?:32|64)|string|bool|void|Decimal|Error|Socket|Arena|ReprWriter|Result|List|FrozenMap|Thread|Shared|Tracked|Weak|ReadAccess|WriteAccess)\\b"
+        },
+        {
+            "name": "support.function.atl",
+            "match": "\\b(?:likely|unlikely|checked|unchecked|move|print|println|eprintln|len|assert)\\b(?=\\s*\\()"
+        },
+        {
+            "name": "entity.name.namespace.atl",
+            "match": "\\b(?:raw|hash|os|math)\\b(?=\\.)"
+        },
+        {
+            "name": "entity.name.function.atl",
+            "match": "\\b[a-zA-Z_]\\w*(?=\\s*(?:\\(|<[^;{}]*>\\s*\\())"
+        },
+        {
+            "name": "variable.other.constant.atl",
+            "match": "\\b[A-Z][A-Z0-9_]+\\b"
+        },
+        {
+            "name": "entity.name.type.atl",
+            "match": "\\b[A-Z]\\w*\\b"
+        },
+        {
+            "name": "variable.other.property.atl",
+            "match": "(?<=\\.)[a-zA-Z_]\\w*\\b|\\b[a-zA-Z_]\\w*(?=\\s*:(?!=))"
+        },
+        {
+            "name": "keyword.operator.atl",
+            "match": "\\?\\?=?|\\?\\.|\\.\\.|:=|[-+*/%&|^~!=<>?]+"
+        },
+        {
+            "name": "variable.other.readwrite.atl",
+            "match": "\\b[a-zA-Z_]\\w*\\b"
+        }
+    ],
+    "repository": {
+        "braces": {
+            "begin": "\\{",
+            "end": "\\}",
+            "patterns": [
+                {
+                    "include": "#braces"
+                },
+                {
+                    "include": "$self"
+                }
+            ]
+        }
+    }
+}

@@ -1,0 +1,122 @@
+{
+    "name": "atl-vsc",
+    "displayName": "Artoria (ATL)",
+    "description": "Syntax highlighting and source navigation for Artoria.",
+    "version": "0.1.0",
+    "publisher": "ArtoriaLabs",
+    "license": "MIT",
+    "engines": {
+        "vscode": "^1.96.0"
+    },
+    "categories": [
+        "Programming Languages"
+    ],
+    "main": "./dist/extension.js",
+    "contributes": {
+        "languages": [
+            {
+                "id": "atl",
+                "aliases": [
+                    "Artoria (ATL)",
+                    "ATL",
+                    "Artoria"
+                ],
+                "extensions": [
+                    ".atl"
+                ],
+                "filenames": [
+                    "atl.mod"
+                ],
+                "configuration": "./language-configuration.json"
+            }
+        ],
+        "grammars": [
+            {
+                "language": "atl",
+                "scopeName": "source.atl",
+                "path": "./syntaxes/atl.tmLanguage.json"
+            }
+        ],
+        "colors": [
+            {
+                "id": "artoria.attribute",
+                "description": "Color of ATL attributes and ownership qualifiers.",
+                "defaults": {
+                    "dark": "#FFA657",
+                    "light": "#B54D00",
+                    "highContrast": "#FFB769",
+                    "highContrastLight": "#943200"
+                }
+            }
+        ],
+        "semanticTokenScopes": [
+            {
+                "language": "atl",
+                "scopes": {
+                    "namespace": [
+                        "entity.name.namespace.atl",
+                        "entity.name.type.atl"
+                    ],
+                    "type": [
+                        "entity.name.type.atl"
+                    ],
+                    "typeParameter": [
+                        "entity.name.type.parameter.atl"
+                    ],
+                    "struct": [
+                        "entity.name.type.struct.atl"
+                    ],
+                    "enumMember": [
+                        "variable.other.enummember.atl",
+                        "variable.other.constant.atl"
+                    ],
+                    "macro": [
+                        "entity.name.function.preprocessor.atl"
+                    ],
+                    "decorator": [
+                        "entity.name.function.decorator.atl"
+                    ],
+                    "variable.readonly": [
+                        "variable.other.constant.atl"
+                    ],
+                    "property": [
+                        "variable.other.property.atl"
+                    ],
+                    "parameter": [
+                        "variable.parameter.atl"
+                    ]
+                }
+            }
+        ],
+        "configurationDefaults": {
+            "[atl]": {
+                "editor.semanticHighlighting.enabled": true
+            }
+        },
+        "configuration": {
+            "title": "Artoria",
+            "properties": {
+                "artoria.stdlibPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Absolute path to the ATL standard library containing atl.mod. Leave empty to discover it from the project or ATL on PATH.",
+                    "scope": "machine"
+                }
+            }
+        }
+    },
+    "scripts": {
+        "build": "tsc",
+        "check": "tsc --noEmit",
+        "watch": "tsc --watch",
+        "vscode:prepublish": "npm run build",
+        "prepackage": "node -e \"require('node:fs').mkdirSync('.local-build', {recursive: true})\"",
+        "package": "vsce package --no-dependencies --allow-missing-repository --out .local-build/atl-vsc.vsix"
+    },
+    "devDependencies": {
+        "@types/node": "22.20.1",
+        "@types/vscode": "1.96.0",
+        "@vscode/vsce": "^3.9.2",
+        "typescript": "^5.9.3"
+    }
+}

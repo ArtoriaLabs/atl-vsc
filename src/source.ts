@@ -1,0 +1,517 @@
+// Artoria (ATL) - Copyright (c) 2026 ArtoriaLabs
+// SPDX-License-Identifier: MIT
+
+import { identifier, scan, Token } from "./lexer";
+
+export const records = new Set(["struct", "class", "interface", "enum", "bitflags", "oneof", "type"]);
+export const keywords = new Set([
+    ...records, "var", "const", "static", "func", "from", "import", "export", "as", "is",
+    "if", "else", "for", "while", "in", "switch", "case", "default", "return", "return_err",
+    "defer", "break", "continue", "true", "false", "null", "_",
+]);
+
+export interface Site {
+    file: Source;
+    index: number;
+    kind: string;
+}
+
+export interface Binding extends Site {
+    start: number;
+    end: number;
+    owner?: Binding;
+    type?: number;
+    initializer?: number;
+    element?: boolean;
+    pattern?: number;
+    members?: Map<string, Binding>;
+    parameters?: Binding[];
+    generics?: Binding[];
+    bases?: number[];
+    payload?: number[];
+}
+
+export interface Import {
+    path: string[];
+    name?: string;
+    alias: number;
+    exported: boolean;
+}
+
+export class Source {
+    readonly tokens: Token[];
+    readonly occurrences = new Map<string, number[]>();
+    readonly declarations = new Map<number, Binding>();
+    readonly names = new Map<string, Binding[]>();
+    readonly globals = new Map<string, Binding>();
+    readonly imports = new Map<string, Import>();
+    readonly imported = new Map<number, Import>();
+    readonly paths = new Map<number, string[]>();
+    readonly attributes = new Map<number, number>();
+    readonly directives = new Set<number>();
+    readonly globalMacros = new Map<string, Binding>();
+    readonly bodies = new Map<number, Binding>();
+    readonly switches = new Map<number, number>();
+    readonly arms = new Map<number, number>();
+    readonly platform: string[] = [];
+
+    constructor(readonly path: string, source: string) {
+        this.tokens = scan(source);
+        for (let i = 0; i < this.tokens.length; i++) {
+            const word = this.text(i);
+            if (identifier(word)) {
+                const list = this.occurrences.get(word);
+                if (list) {
+                    list.push(i);
+                } else {
+                    this.occurrences.set(word, [i]);
+                }
+            } else if (word === "@") {
+                let last = i + 1;
+                while (this.text(last + 1) === "." && identifier(this.text(last + 2))) {
+                    last += 2;
+                }
+                this.attributes.set(i, last);
+            }
+        }
+        this.parse();
+    }
+
+    text(i: number): string {
+        return this.tokens[i]?.text ?? "";
+    }
+
+    parent(i: number): number {
+        return this.tokens[i]?.parent ?? -1;
+    }
+
+    end(i: number): number {
+        const close = this.tokens[i]?.pair;
+        return close > i ? close : this.tokens.length;
+    }
+
+    after(i: number): number {
+        return Math.max(i, this.tokens[i]?.pair ?? -1) + 1;
+    }
+
+    sameLine(i: number, j: number): boolean {
+        return this.tokens[i]?.line === this.tokens[j]?.line;
+    }
+
+    unqualified(i: number): number {
+        while (this.attributes.has(i)) {
+            i = this.attributes.get(i)! + 1;
+            if (this.text(i) === "(") {
+                i = this.after(i);
+            }
+        }
+        return i;
+    }
+
+    typeEnd(i: number): number {
+        i = this.unqualified(i);
+        if (!identifier(this.text(i))) {
+            return i;
+        }
+        i += this.text(i + 1) === "." ? 3 : 1;
+        if (this.text(i) === "<") {
+            i = this.after(i);
+        }
+        while (this.text(i) === "?" || this.text(i) === "[") {
+            i = this.after(i);
+        }
+        return i;
+    }
+
+    enclosing(i: number, kinds: Set<string>): Binding | undefined {
+        for (let p = this.parent(i); p >= 0; p = this.parent(p)) {
+            const decl = this.bodies.get(p);
+            if (decl && kinds.has(decl.kind)) {
+                return decl;
+            }
+        }
+    }
+
+    lookup(i: number): Binding | undefined {
+        const name = this.text(i);
+        const candidates = this.names.get(name);
+        return candidates?.findLast(item => item.start <= i && i < item.end) ?? this.globals.get(name);
+    }
+
+    private bind(index: number, kind: string, start: number, end: number, owner?: Binding): Binding {
+        const decl: Binding = { file: this, index, kind, start, end, owner };
+        const name = this.text(index);
+        if (!identifier(name) || name === "_") {
+            return decl;
+        }
+        this.declarations.set(index, decl);
+        if (owner) {
+            owner.members!.set(name, decl);
+            if (kind !== "enumMember") {
+                return decl;
+            }
+        } else if (start === 0) {
+            this.globals.set(name, decl);
+            return decl;
+        }
+        const list = this.names.get(name);
+        if (list) {
+            list.push(decl);
+        } else {
+            this.names.set(name, [decl]);
+        }
+        return decl;
+    }
+
+    private parse(): void {
+        for (let i = 0; i < this.tokens.length; i++) {
+            const word = this.text(i);
+            const p = this.parent(i);
+            const owner = this.bodies.get(p);
+            if (word === "#") {
+                i = this.directive(i);
+            } else if (word === "@") {
+                i = this.attributes.get(i)!;
+            } else if (!identifier(word) || this.text(i - 1) === "." || this.text(i - 1) === "?.") {
+                continue;
+            } else if (p < 0 && (word === "from" || word === "import")) {
+                i = this.importStatement(i);
+            } else if (p < 0 && records.has(word)) {
+                i = this.record(i);
+            } else if (word === "func" && identifier(this.text(i + 1))) {
+                const record = owner?.members ? owner : undefined;
+                const fn = this.bind(i + 1, record ? "method" : "function", 0, this.tokens.length, record);
+                i = this.signature(i + 2, fn);
+            } else if (word === "var" || word === "const") {
+                i = this.variables(i, owner && records.has(owner.kind) ? owner : undefined);
+            } else if (owner && ["enum", "bitflags", "oneof"].includes(owner.kind) && word !== "static") {
+                i = this.variant(i, owner);
+            } else if (word === "switch") {
+                this.switchArms(i);
+            } else if (word === "is") {
+                this.guardPattern(i);
+            } else if (word === "for" || word === "while" || word === "if") {
+                this.condition(i);
+            } else if (this.text(i + 1) === ":=" && !this.declarations.has(i)) {
+                this.bind(i, "variable", i + 2, this.scopeEnd(i)).initializer = i + 2;
+            }
+        }
+    }
+
+    private importStatement(i: number): number {
+        const qualified = this.text(i) === "import";
+        const path: string[] = [];
+        do {
+            i++;
+            path.push(this.text(i));
+            this.paths.set(i, path);
+            i++;
+        } while (this.text(i) === ".");
+        if (qualified) {
+            const alias = this.text(i) === "as" ? i + 1 : i - 1;
+            const entry = { path, alias, exported: false };
+            this.imports.set(this.text(alias), entry);
+            this.imported.set(alias, entry);
+            return alias;
+        }
+        const exported = this.text(i++) === "export";
+        const grouped = this.text(i) === "(";
+        if (grouped) {
+            i++;
+        }
+        while (identifier(this.text(i))) {
+            const name = this.text(i);
+            const alias = this.text(i + 1) === "as" ? i + 2 : i;
+            const entry = { path, name, alias, exported };
+            this.imported.set(i, entry);
+            this.imported.set(alias, entry);
+            this.imports.set(this.text(alias), entry);
+            i = alias + 1;
+            if (this.text(i) !== "," || (!grouped && !this.sameLine(i, i + 1))) {
+                break;
+            }
+            i++;
+        }
+        return i - 1;
+    }
+
+    private directive(i: number): number {
+        const command = this.text(i + 1);
+        this.directives.add(i + 1);
+        const name = i + 2;
+        let end = name;
+        while (end < this.tokens.length && (this.sameLine(end - 1, end) || this.text(end - 1) === "\\")) {
+            end++;
+        }
+        if (command === "platform") {
+            for (let j = name; j < end; j++) {
+                if (identifier(this.text(j))) {
+                    this.platform.push(this.text(j));
+                }
+            }
+        } else if (command === "define" || command === "global_define") {
+            const macro = this.bind(name, "macro", name, this.tokens.length);
+            if (command === "global_define") {
+                this.globalMacros.set(this.text(name), macro);
+            }
+            const open = name + 1;
+            if (this.text(open) === "(" && this.tokens[name].offset + this.text(name).length === this.tokens[open].offset) {
+                for (let j = open + 1; j < Math.min(end, this.end(open)); j += 2) {
+                    this.bind(j, "parameter", j, end);
+                }
+            } else if (open < end) {
+                macro.initializer = open;
+            }
+        } else if (command === "undef" || command === "global_undef") {
+            const decl = this.lookup(name);
+            if (decl?.kind === "macro") {
+                decl.end = end;
+            }
+            this.globalMacros.delete(this.text(name));
+        }
+        return end - 1;
+    }
+
+    private typeParameters(i: number, decl: Binding): number {
+        if (this.text(i) !== "<") {
+            return i;
+        }
+        decl.generics = [];
+        const end = this.end(i);
+        for (let j = i + 1; j < end; j++) {
+            if (this.text(j) === "const") {
+                j++;
+            }
+            const param = this.bind(j, "typeParameter", j, end);
+            decl.generics.push(param);
+            if (this.text(++j) === "=") {
+                param.type = j + 1;
+                j = this.typeEnd(j + 1);
+            }
+            if (this.text(j) !== ",") {
+                break;
+            }
+        }
+        return this.after(i);
+    }
+
+    private body(i: number, decl: Binding): number {
+        const hasBody = this.text(i) === "{";
+        const end = hasBody ? this.end(i) : i;
+        for (const param of decl.generics ?? []) {
+            param.end = end;
+        }
+        for (const param of decl.parameters ?? []) {
+            param.end = end;
+        }
+        if (hasBody) {
+            this.bodies.set(i, decl);
+        }
+        return hasBody ? i : i - 1;
+    }
+
+    private record(i: number): number {
+        const decl = this.bind(i + 1, this.text(i), 0, this.tokens.length);
+        decl.members = new Map();
+        i = this.typeParameters(i + 2, decl);
+        if (decl.kind === "type") {
+            if (this.text(i) === "=") {
+                return this.signature(i + 2, decl);
+            }
+            i++;
+        }
+        if (this.text(i) === ":") {
+            decl.bases = [];
+            do {
+                decl.bases.push(++i);
+                i = this.typeEnd(i);
+            } while (this.text(i) === ",");
+        }
+        return this.body(i, decl);
+    }
+
+    private signature(i: number, decl: Binding): number {
+        i = this.typeParameters(i, decl);
+        if (this.text(i) !== "(") {
+            return i - 1;
+        }
+        this.parameters(i, decl);
+        i = this.after(i);
+        if ((identifier(this.text(i)) && !keywords.has(this.text(i))) || (this.text(i) === "@" && this.sameLine(i - 1, i))) {
+            decl.type = i;
+            i = this.typeEnd(i);
+        }
+        return this.body(i, decl);
+    }
+
+    private parameters(open: number, decl: Binding): void {
+        decl.parameters = [];
+        const close = this.end(open);
+        let i = this.unqualified(open + 1);
+        while (i < close && identifier(this.text(i))) {
+            const first = i;
+            while (this.text(i + 1) === ",") {
+                i += 2;
+            }
+            const type = i + 1;
+            for (let j = first; j <= i; j += 2) {
+                const param = this.bind(j, "parameter", open, close);
+                param.type = type;
+                decl.parameters.push(param);
+            }
+            i = this.typeEnd(type);
+            if (this.text(i) === "=") {
+                while (i < close && this.text(i) !== ",") {
+                    i = this.after(i);
+                }
+            }
+            if (this.text(i) !== ",") {
+                break;
+            }
+            i = this.unqualified(i + 1);
+        }
+    }
+
+    private variant(i: number, owner: Binding): number {
+        const parent = this.parent(i);
+        const variant = this.bind(i, "enumMember", parent, this.end(parent), owner);
+        if (this.text(i + 1) === "(") {
+            const open = i + 1;
+            const first = this.unqualified(open + 1);
+            if (this.typeEnd(first) === this.end(open)) {
+                variant.payload = [first];
+            } else {
+                this.parameters(open, variant);
+                variant.payload = variant.parameters!.map(p => p.type!);
+            }
+            return this.after(open) - 1;
+        }
+        if (this.text(i + 1) === "=") {
+            while (this.sameLine(i, i + 1) && ![",", ";", "}"].includes(this.text(i + 1))) {
+                i = this.after(i + 1) - 1;
+            }
+        }
+        return i;
+    }
+
+    private variables(i: number, owner?: Binding): number {
+        const kind = owner ? "property" : this.text(i) === "const" ? "constant" : "variable";
+        const end = this.scopeEnd(i);
+        const global = this.parent(i) < 0;
+        const grouped = this.text(i + 1) === "(";
+        const close = grouped ? this.end(i + 1) : end;
+        i += grouped ? 2 : 1;
+        do {
+            const first = this.unqualified(i);
+            if (!identifier(this.text(first))) {
+                break;
+            }
+            i = first;
+            while (this.text(i + 1) === ",") {
+                i += 2;
+            }
+            const type = ++i;
+            i = this.typeEnd(type);
+            const initial = this.text(i) === "=" || this.text(i) === ":=";
+            for (let j = first; j < type; j += 2) {
+                const item = this.bind(j, kind, global ? 0 : type, end, owner);
+                if (type !== i) {
+                    item.type = type;
+                }
+                if (initial) {
+                    item.initializer = i + 1;
+                }
+            }
+            if (initial) {
+                i++;
+                while (i < close && this.text(i) !== ";" && (this.sameLine(i - 1, i) || this.text(i) === ".")) {
+                    i = this.after(i);
+                }
+            }
+            if (this.text(i) === ";") {
+                i++;
+            }
+        } while (grouped && i < close);
+        return i - 1;
+    }
+
+    private scopeEnd(i: number): number {
+        for (let j = i - 1; j > this.parent(i) && this.switches.has(this.parent(i)); j--) {
+            const end = this.arms.get(j);
+            if (end !== undefined) {
+                return end;
+            }
+        }
+        return this.end(this.parent(i));
+    }
+
+    private blockAfter(i: number): number {
+        while (i < this.tokens.length && !["{", "}", ";"].includes(this.text(i))) {
+            i = this.after(i);
+        }
+        return this.text(i) === "{" ? i : -1;
+    }
+
+    private condition(i: number): void {
+        const first = this.unqualified(i + 1);
+        const last = this.text(first + 1) === "," ? first + 2 : first;
+        const op = this.text(last + 1);
+        if (op !== "in" && op !== ":=") {
+            return;
+        }
+        const open = this.blockAfter(last + 2);
+        if (open < 0) {
+            return;
+        }
+        if (first !== last) {
+            this.bind(first, "variable", open, this.end(open));
+        }
+        const item = this.bind(last, "variable", open, this.end(open));
+        item.initializer = last + 2;
+        item.element = op === "in";
+    }
+
+    private switchArms(i: number): void {
+        const open = this.blockAfter(i + 1);
+        if (open < 0) {
+            return;
+        }
+        this.switches.set(open, i + 1);
+        const close = this.end(open);
+        let start = open + 1;
+        const statement = ["case", "default"].includes(this.text(start));
+        while (start < close) {
+            let sep = start;
+            while (sep < close && this.text(sep) !== (statement ? ":" : "=>")) {
+                sep = this.after(sep);
+            }
+            let end = sep + 1;
+            while (end < close && !(statement ? ["case", "default"].includes(this.text(end)) : this.text(end) === ",")) {
+                end = this.after(end);
+            }
+            this.arms.set(start, end);
+            this.captures(start, sep, end);
+            start = statement ? end : end + 1;
+        }
+    }
+
+    private guardPattern(i: number): void {
+        let member = this.typeEnd(i + 1);
+        if (this.text(member) === ".") {
+            member += 2;
+        }
+        if (this.text(member) === "(" && this.text(this.after(member)) === "{") {
+            this.captures(member, this.end(member), this.end(this.after(member)));
+        }
+    }
+
+    private captures(start: number, sep: number, end: number): void {
+        for (let j = start + 1; j < sep; j++) {
+            if (identifier(this.text(j)) && !keywords.has(this.text(j)) &&
+                this.text(this.parent(j)) === "(" && ["(", ","].includes(this.text(j - 1)) &&
+                [")", ","].includes(this.text(j + 1))) {
+                this.bind(j, "variable", sep, end).pattern = this.parent(j) - 1;
+            }
+        }
+    }
+}
