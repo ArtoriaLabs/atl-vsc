@@ -25,6 +25,10 @@ function manifest(path: string, text: string): Manifest {
     return { root, name, requirements };
 }
 
+function directoryEntry(path: string): string {
+    return join(path.slice(0, -".atl".length), "export.atl");
+}
+
 async function read(path: string): Promise<string | undefined> {
     try {
         return await readFile(path, "utf8");
@@ -45,6 +49,7 @@ export class Project {
     private readonly moduleOf = new Map<string, Manifest | null>();
     private readonly opened = new Set<string>();
     private stdlib?: string;
+    private readonly searchedStdlib = new Set<string>();
 
     constructor(readonly trusted: boolean, stdlib?: string) {
         this.stdlib = stdlib || undefined;
@@ -200,18 +205,30 @@ export class Project {
             return;
         }
         await this.discover(file.path);
+        const folder = key(dirname(file.path));
+        if (!this.stdlib && !this.searchedStdlib.has(folder)) {
+            this.searchedStdlib.add(folder);
+            await this.findStdlib(file.path);
+        }
+        if (this.stdlib) {
+            await this.load(join(this.stdlib, "builtin.atl"));
+        }
         const paths = new Set<string>();
         for (const parts of new Set(file.paths.values())) {
-            if (parts[0] === "std" && !this.stdlib) {
-                await this.findStdlib(file.path);
-            }
             for (const path of this.targets(file, parts)) {
-                if (!this.file(path)) {
+                if (!this.file(path) && (!path.endsWith(".atl") || !this.file(directoryEntry(path)))) {
                     paths.add(path);
                 }
             }
         }
-        await Promise.all([...paths].map(path => this.load(path)));
+        await Promise.all([...paths].map(async path => {
+            await this.load(path);
+            if (!this.file(path) && path.endsWith(".atl")) {
+                const entry = directoryEntry(path);
+                await this.load(entry);
+                paths.add(entry);
+            }
+        }));
         // Follow imports added after the initial workspace scan, including
         // dependencies outside the workspace. Loaded files break cycles.
         for (const path of paths) {
@@ -225,7 +242,7 @@ export class Project {
     imported(file: Source, parts: string[]): Source[] {
         const sources: Source[] = [];
         for (const path of this.targets(file, parts)) {
-            const target = this.file(path);
+            const target = this.file(path) ?? (path.endsWith(".atl") ? this.file(directoryEntry(path)) : undefined);
             if (target) {
                 sources.push(target);
             }
@@ -247,7 +264,8 @@ export class Project {
         return declarations;
     }
 
-    compiler(): string | undefined {
-        return [...this.manifests.values()].find(m => m.name === "compiler")?.root;
+    builtinSource(): Source | undefined {
+        const root = this.stdlib ?? [...this.manifests.values()].find(m => m.name === "std")?.root;
+        return root ? this.file(join(root, "builtin.atl")) : undefined;
     }
 }

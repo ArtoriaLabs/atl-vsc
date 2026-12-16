@@ -4,6 +4,7 @@
 import * as vscode from "vscode";
 import { Intrinsic } from "./builtins";
 import { decorate, legend, semanticTokens } from "./highlight";
+import { describe } from "./hover";
 import { identifier } from "./lexer";
 import { Project } from "./project";
 import { Resolver } from "./resolver";
@@ -139,10 +140,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 if (target instanceof Source) {
                     definitions.push(new vscode.Location(vscode.Uri.file(target.path), new vscode.Position(0, 0)));
                 } else {
-                    const definition = target instanceof Intrinsic ? target.definition(project) : target;
-                    if (definition) {
-                        definitions.push(location(definition));
-                    }
+                    definitions.push(location(target instanceof Intrinsic ? target.definition : target));
                 }
             }
             if (definitions.length) {
@@ -150,6 +148,44 @@ export function activate(context: vscode.ExtensionContext): void {
             }
         }
         return resolver.references(targets, references?.includeDeclaration ?? false).map(location);
+    }
+
+    async function hover(doc: vscode.TextDocument, pos: vscode.Position,
+        cancel: vscode.CancellationToken): Promise<vscode.Hover | undefined> {
+        await ready;
+        const file = project.file(doc.uri.fsPath);
+        if (!file || cancel.isCancellationRequested) {
+            return;
+        }
+        const index = tokenAt(file, doc.offsetAt(pos));
+        if (index < 0) {
+            return;
+        }
+        const contents: vscode.MarkdownString[] = [];
+        const seen = new Set<string>();
+        for (const target of new Resolver(project, false).resolveAll(file, index)) {
+            if (target instanceof Source) {
+                const path = file.paths.get(index) ?? file.imports.get(file.text(index))?.[0]?.path;
+                if (path) {
+                    contents.push(new vscode.MarkdownString().appendCodeblock("import " + path.join("."), "atl"));
+                }
+                continue;
+            }
+            const info = describe(target instanceof Intrinsic ? target.definition : target);
+            const text = new vscode.MarkdownString().appendCodeblock(info.signature, "atl");
+            if (info.documentation) {
+                text.appendMarkdown("\n\n").appendText(info.documentation);
+            }
+            if (!seen.has(text.value)) {
+                seen.add(text.value);
+                contents.push(text);
+            }
+        }
+        if (contents.length) {
+            const token = file.tokens[index];
+            return new vscode.Hover(contents, new vscode.Range(token.line, token.column,
+                token.line, token.column + token.text.length));
+        }
     }
 
     rebuild();
@@ -176,6 +212,7 @@ export function activate(context: vscode.ExtensionContext): void {
             }
         }),
         window.onDidChangeVisibleTextEditors(decorateVisible),
+        languages.registerHoverProvider(selector, { provideHover: hover }),
         languages.registerDefinitionProvider(selector, { provideDefinition: navigate }),
         languages.registerReferenceProvider(selector, {
             provideReferences: (doc, pos, info, token) => navigate(doc, pos, token, info),

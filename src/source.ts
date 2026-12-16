@@ -7,7 +7,7 @@ export const records = new Set(["struct", "class", "interface", "enum", "bitflag
 export const keywords = new Set([
     ...records, "var", "const", "static", "func", "from", "import", "export", "as", "is",
     "if", "else", "for", "while", "in", "switch", "case", "default", "return", "return_err",
-    "defer", "break", "continue", "true", "false", "null", "_",
+    "defer", "unsafe", "break", "continue", "true", "false", "null", "_",
 ]);
 
 export interface Site {
@@ -20,6 +20,8 @@ export interface Binding extends Site {
     start: number;
     end: number;
     owner?: Binding;
+    headerStart?: number;
+    headerEnd?: number;
     type?: number;
     initializer?: number;
     iteration?: "key" | "value";
@@ -67,7 +69,7 @@ export class Source {
     readonly arms = new Map<number, number>();
     readonly platforms = new Set<number>();
 
-    constructor(readonly path: string, source: string) {
+    constructor(readonly path: string, readonly source: string) {
         this.tokens = scan(source);
         for (let i = 0; i < this.tokens.length; i++) {
             const word = this.text(i);
@@ -201,7 +203,10 @@ export class Source {
                 this.condition(i);
             } else if (this.text(i + 1) === ":=" && !this.declarations.has(i)) {
                 const end = this.scopeEnd(i);
-                this.bind(i, "variable", this.initializerEnd(i + 2, end), end).initializer = i + 2;
+                const next = this.initializerEnd(i + 2, end);
+                const local = this.bind(i, "variable", next, end);
+                local.initializer = i + 2;
+                local.headerEnd = next;
             }
         }
     }
@@ -259,6 +264,8 @@ export class Source {
             }
         } else if (command === "define" || command === "global_define") {
             const macro = this.bind(name, "macro", name, this.tokens.length);
+            macro.headerStart = i;
+            macro.headerEnd = end;
             if (command === "global_define") {
                 add(this.globalMacros, this.text(name), macro);
             }
@@ -290,6 +297,7 @@ export class Source {
         decl.generics = [];
         const end = this.end(i);
         for (let j = i + 1; j < end; j++) {
+            j = this.unqualified(j);
             if (this.text(j) === "const") {
                 j++;
             }
@@ -308,6 +316,8 @@ export class Source {
     }
 
     private body(i: number, decl: Binding): number {
+        decl.headerStart = decl.index - 1;
+        decl.headerEnd = i;
         const hasBody = this.text(i) === "{";
         const end = hasBody ? this.end(i) : i;
         for (const param of decl.generics ?? []) {
@@ -381,6 +391,8 @@ export class Source {
             const type = i + 1;
             for (let j = first; j <= i; j += 2) {
                 const param = this.bind(j, "parameter", open, close);
+                param.headerStart = first;
+                param.headerEnd = this.typeEnd(type);
                 param.type = type;
                 decl.parameters.push(param);
             }
@@ -402,6 +414,7 @@ export class Source {
         const variant = this.bind(i, "enumMember", parent, this.end(parent), owner);
         if (this.text(i + 1) === "(") {
             const open = i + 1;
+            variant.headerEnd = this.after(open);
             const first = this.unqualified(open + 1);
             if (this.typeEnd(first) === this.end(open)) {
                 variant.payload = [first];
@@ -416,6 +429,7 @@ export class Source {
                 i = this.after(i + 1) - 1;
             }
         }
+        variant.headerEnd = i + 1;
         return i;
     }
 
@@ -449,6 +463,8 @@ export class Source {
             const next = initial ? this.initializerEnd(i + 1, close) : i;
             for (let j = first; j < type; j += 2) {
                 const item = this.bind(j, kind, global ? 0 : next, end, owner);
+                item.headerStart = grouped ? first : first - 1;
+                item.headerEnd = next;
                 if (type !== i) {
                     item.type = type;
                 }

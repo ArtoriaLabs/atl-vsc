@@ -1,7 +1,7 @@
 // Artoria (ATL) - Copyright (c) 2026 ArtoriaLabs
 // SPDX-License-Identifier: MIT
 
-import { builtin, builtinMember, Intrinsic } from "./builtins";
+import { builtins, Intrinsic } from "./builtins";
 import { identifier } from "./lexer";
 import { Project } from "./project";
 import { Binding, keywords, records, Site, Source } from "./source";
@@ -65,6 +65,7 @@ function memberAccess(file: Source, i: number): boolean {
 // Keep resolution caches for one request only. They may depend on unsaved
 // changes in any file along an import, inheritance or return-type chain.
 export class Resolver {
+    private readonly builtin;
     private readonly targets = new Map<Source, Map<number, Target[]>>();
     private readonly types = new Map<Source, Map<number, Type>>();
     private readonly macros = new Map<string, Binding[]>();
@@ -73,6 +74,7 @@ export class Resolver {
     private depth = 0;
 
     constructor(readonly project: Project, private readonly navigation = true) {
+        this.builtin = builtins(project.builtinSource());
         for (const file of project.files.values()) {
             for (const [name, macros] of file.globalMacros) {
                 const group = this.macros.get(name) ?? [];
@@ -113,7 +115,7 @@ export class Resolver {
         const word = file.text(i);
         const decl = file.declarations.get(i);
         if (decl) {
-            return decl;
+            return this.builtin.declarations.get(decl) ?? decl;
         }
         const path = file.paths.get(i);
         if (path) {
@@ -123,7 +125,7 @@ export class Resolver {
             return;
         }
         if (file.platforms.has(i)) {
-            return builtin("#" + word);
+            return this.builtin.get("#" + word);
         }
         if (memberAccess(file, i)) {
             const modules = this.resolveAll(file, i - 2).filter(t => t instanceof Source);
@@ -132,16 +134,16 @@ export class Resolver {
             }
             return choices(this.receiver(file, i)).flatMap(owner => this.members(owner, word));
         }
-        if (file.text(i - 1) === "is" && builtin("is." + word)) {
-            return builtin("is." + word);
+        if (file.text(i - 1) === "is" && this.builtin.get("is." + word)) {
+            return this.builtin.get("is." + word);
         }
         if (file.text(i - 1) === "@") {
-            const attr = builtin("@" + word);
+            const attr = this.builtin.get("@" + word);
             if (attr) {
                 return attr;
             }
         } else if (keywords.has(word)) {
-            return;
+            return this.builtin.get(word);
         }
         if (word === "this" || word === "base") {
             const owner = file.enclosing(i, records);
@@ -154,16 +156,17 @@ export class Resolver {
         if (file.text(i + 1) === ":" && ["(", "{", ","].includes(file.text(i - 1))) {
             const labels: Target[] = [];
             for (const target of this.resolveAll(file, this.beforeArguments(file, open))) {
-                if (target instanceof Intrinsic || target instanceof Source) {
+                if (target instanceof Source) {
                     continue;
                 }
-                const param = target.parameters?.find(p => p.file.text(p.index) === word);
+                const declaration = target instanceof Intrinsic ? target.definition : target;
+                const param = declaration.parameters?.find(p => p.file.text(p.index) === word);
                 if (param) {
                     labels.push(param);
-                } else if (target.members?.has(word)) {
-                    labels.push(...target.members.get(word)!);
-                } else if (target.file.path.endsWith("attributes.atl")) {
-                    const property = builtin(target.file.text(target.index) + "." + word);
+                } else if (declaration.members?.has(word)) {
+                    labels.push(...declaration.members.get(word)!);
+                } else if (this.project.imported(file, ["std", "attributes"]).includes(declaration.file)) {
+                    const property = this.builtin.get(declaration.file.text(declaration.index) + "." + word);
                     if (property) {
                         labels.push(property);
                     }
@@ -176,7 +179,7 @@ export class Resolver {
         if (file.text(open - 2) === "@") {
             const attr = file.text(open - 1);
             if (attr === "operator" || attr === "synchronized") {
-                return builtin(attr + "." + word);
+                return this.builtin.get(attr + "." + word);
             }
             const next = file.unqualified(file.after(open));
             if (attr === "iter") {
@@ -213,9 +216,9 @@ export class Resolver {
             return targets;
         }
         if (file.directives.has(i - 1) && file.sameLine(i - 1, i)) {
-            return builtin("#" + word) ?? this.globalMacro(file, word);
+            return this.builtin.get("#" + word) ?? this.globalMacro(file, word);
         }
-        return builtin(word) ?? this.globalMacro(file, word);
+        return this.builtin.get(word) ?? this.globalMacro(file, word);
     }
 
     private globalMacro(file: Source, word: string): Binding[] {
@@ -271,7 +274,7 @@ export class Resolver {
         } else if (["RecordView", "MutableRecordView", "FieldView", "MutableFieldView"].includes(owner.name)) {
             group = owner.name;
         }
-        const intrinsic = owner.name && builtinMember(group, name);
+        const intrinsic = owner.name && this.builtin.member(group, name);
         return intrinsic ? [intrinsic] : [];
     }
 
@@ -652,7 +655,7 @@ export class Resolver {
         if (records.has(target.kind)) {
             return declared(target);
         }
-        if (open && target.file.path.endsWith("attributes.atl") && file.text(i + 1) === "<") {
+        if (open && this.project.imported(file, ["std", "attributes"]).includes(target.file) && file.text(i + 1) === "<") {
             const marker = this.readType(file, i + 2);
             switch (target.file.text(target.index)) {
                 case "functions":
