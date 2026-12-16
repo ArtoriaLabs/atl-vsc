@@ -635,9 +635,9 @@ export class Resolver {
             if (open && owner.name === "Thread" && name === "start") {
                 return type("Result", type("Thread", this.expression(file, open + 1)));
             }
-            if (open && name === "fields" && file.text(i + 1) === "<") {
+            if (open && name === "fields" && (owner.name === "MutableRecordView" || owner.name === "RecordView")) {
                 const view = owner.name === "MutableRecordView" ? "MutableFieldView" : "FieldView";
-                return type("array", this.metadata(file, view, this.readType(file, i + 2)));
+                return type("array", this.metadata(file, view, owner.args?.[0] ?? unknown));
             }
             if (open && file.text(i + 1) === "<" && ["load", "borrow", "attribute", "read_le", "get"].includes(name)) {
                 const item = this.readType(file, i + 2);
@@ -663,9 +663,13 @@ export class Resolver {
                 case "records":
                     return type("array", type("entry", marker));
                 case "view":
-                    return this.metadata(file, "RecordView");
+                    return this.metadata(file, "RecordView", marker);
                 case "view_mut":
-                    return this.metadata(file, "MutableRecordView");
+                    return this.metadata(file, "MutableRecordView", marker);
+                case "project":
+                    return type("Result", this.metadata(file, "RecordView", marker));
+                case "project_mut":
+                    return type("Result", this.metadata(file, "MutableRecordView", marker));
                 case "create":
                     return type("Result", marker);
             }
