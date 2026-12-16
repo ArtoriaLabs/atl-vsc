@@ -22,7 +22,8 @@ export interface Binding extends Site {
     owner?: Binding;
     type?: number;
     initializer?: number;
-    element?: boolean;
+    iteration?: "key" | "value";
+    iterators?: string[];
     pattern?: number;
     members?: Map<string, Binding>;
     parameters?: Binding[];
@@ -53,7 +54,7 @@ export class Source {
     readonly bodies = new Map<number, Binding>();
     readonly switches = new Map<number, number>();
     readonly arms = new Map<number, number>();
-    readonly platform: string[] = [];
+    readonly platforms = new Set<number>();
 
     constructor(readonly path: string, source: string) {
         this.tokens = scan(source);
@@ -174,7 +175,8 @@ export class Source {
                 i = this.attributes.get(i)!;
             } else if (!identifier(word) || this.text(i - 1) === "." || this.text(i - 1) === "?.") {
                 continue;
-            } else if (p < 0 && (word === "from" || word === "import")) {
+            } else if (p < 0 && (word === "from" || word === "import") &&
+                (!this.sameLine(i - 1, i) || this.text(i - 1) === ";")) {
                 i = this.importStatement(i);
             } else if (p < 0 && records.has(word)) {
                 i = this.record(i);
@@ -193,7 +195,8 @@ export class Source {
             } else if (word === "for" || word === "while" || word === "if") {
                 this.condition(i);
             } else if (this.text(i + 1) === ":=" && !this.declarations.has(i)) {
-                this.bind(i, "variable", i + 2, this.scopeEnd(i)).initializer = i + 2;
+                const end = this.scopeEnd(i);
+                this.bind(i, "variable", this.initializerEnd(i + 2, end), end).initializer = i + 2;
             }
         }
     }
@@ -246,7 +249,7 @@ export class Source {
         if (command === "platform") {
             for (let j = name; j < end; j++) {
                 if (identifier(this.text(j))) {
-                    this.platform.push(this.text(j));
+                    this.platforms.add(j);
                 }
             }
         } else if (command === "define" || command === "global_define") {
@@ -267,7 +270,9 @@ export class Source {
             if (decl?.kind === "macro") {
                 decl.end = end;
             }
-            this.globalMacros.delete(this.text(name));
+            if (command === "global_undef") {
+                this.globalMacros.delete(this.text(name));
+            }
         }
         return end - 1;
     }
@@ -313,6 +318,19 @@ export class Source {
     private record(i: number): number {
         const decl = this.bind(i + 1, this.text(i), 0, this.tokens.length);
         decl.members = new Map();
+        for (let j = i - 1; j >= 0;) {
+            const name = this.text(j) === ")" ? this.tokens[j].pair - 1 : j;
+            if (this.text(name - 1) !== "@") {
+                break;
+            }
+            if (this.text(name) === "iter") {
+                decl.iterators = [this.text(name + 2)];
+                if (this.text(name + 3) === ",") {
+                    decl.iterators.push(this.text(name + 4));
+                }
+            }
+            j = name - 2;
+        }
         i = this.typeParameters(i + 2, decl);
         if (decl.kind === "type") {
             if (this.text(i) === "=") {
@@ -394,6 +412,14 @@ export class Source {
         return i;
     }
 
+    // A local becomes visible after its initializer, as in parser := parser(...).
+    private initializerEnd(i: number, close: number): number {
+        while (i < close && this.text(i) !== ";" && (this.sameLine(i - 1, i) || this.text(i) === ".")) {
+            i = this.after(i);
+        }
+        return i;
+    }
+
     private variables(i: number, owner?: Binding): number {
         const kind = owner ? "property" : this.text(i) === "const" ? "constant" : "variable";
         const end = this.scopeEnd(i);
@@ -413,8 +439,9 @@ export class Source {
             const type = ++i;
             i = this.typeEnd(type);
             const initial = this.text(i) === "=" || this.text(i) === ":=";
+            const next = initial ? this.initializerEnd(i + 1, close) : i;
             for (let j = first; j < type; j += 2) {
-                const item = this.bind(j, kind, global ? 0 : type, end, owner);
+                const item = this.bind(j, kind, global ? 0 : next, end, owner);
                 if (type !== i) {
                     item.type = type;
                 }
@@ -422,12 +449,7 @@ export class Source {
                     item.initializer = i + 1;
                 }
             }
-            if (initial) {
-                i++;
-                while (i < close && this.text(i) !== ";" && (this.sameLine(i - 1, i) || this.text(i) === ".")) {
-                    i = this.after(i);
-                }
-            }
+            i = next;
             if (this.text(i) === ";") {
                 i++;
             }
@@ -436,13 +458,16 @@ export class Source {
     }
 
     private scopeEnd(i: number): number {
-        for (let j = i - 1; j > this.parent(i) && this.switches.has(this.parent(i)); j--) {
-            const end = this.arms.get(j);
-            if (end !== undefined) {
-                return end;
+        const parent = this.parent(i);
+        if (this.switches.has(parent)) {
+            for (let j = i - 1; j > parent; j--) {
+                const end = this.arms.get(j);
+                if (end !== undefined && end > i) {
+                    return end;
+                }
             }
         }
-        return this.end(this.parent(i));
+        return this.end(parent);
     }
 
     private blockAfter(i: number): number {
@@ -464,11 +489,15 @@ export class Source {
             return;
         }
         if (first !== last) {
-            this.bind(first, "variable", open, this.end(open));
+            const key = this.bind(first, "variable", open, this.end(open));
+            key.initializer = last + 2;
+            key.iteration = "key";
         }
         const item = this.bind(last, "variable", open, this.end(open));
         item.initializer = last + 2;
-        item.element = op === "in";
+        if (op === "in") {
+            item.iteration = "value";
+        }
     }
 
     private switchArms(i: number): void {
@@ -500,8 +529,14 @@ export class Source {
         if (this.text(member) === ".") {
             member += 2;
         }
-        if (this.text(member) === "(" && this.text(this.after(member)) === "{") {
-            this.captures(member, this.end(member), this.end(this.after(member)));
+        if (this.text(member) === "(") {
+            let block = this.after(member);
+            while (this.text(block) === ")") {
+                block++;
+            }
+            if (this.text(block) === "{") {
+                this.captures(member, this.end(member), this.end(block));
+            }
         }
     }
 

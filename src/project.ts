@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { Binding, Source } from "./source";
 
-export function key(path: string): string {
+function key(path: string): string {
     return process.platform === "win32" ? path.toLowerCase() : path;
 }
 
@@ -55,7 +55,7 @@ export class Project {
         return this.files.get(key(path));
     }
 
-    update(path: string, text: string): void {
+    private update(path: string, text: string): void {
         if (path.endsWith("atl.mod")) {
             this.manifests.set(key(dirname(path)), manifest(path, text));
             this.moduleOf.clear();
@@ -74,6 +74,9 @@ export class Project {
 
     async refresh(path: string): Promise<void> {
         const id = key(path);
+        if (this.opened.has(id)) {
+            return;
+        }
         const text = await read(path);
         if (!this.opened.has(id)) {
             if (text !== undefined) {
@@ -107,10 +110,8 @@ export class Project {
         for (let start = 0; start < paths.length; start += 32) {
             await Promise.all(paths.slice(start, start + 32).map(path => this.load(path)));
         }
-        if (this.trusted) {
-            for (const file of this.files.values()) {
-                await this.dependencies(file);
-            }
+        for (const file of this.files.values()) {
+            await this.dependencies(file);
         }
     }
 
@@ -183,8 +184,18 @@ export class Project {
                 roots.push(std);
             }
         }
+        // Some benchmark entry points are built with modules supplied by
+        // their harness. Only use an unambiguous workspace match.
+        if (!roots.length) {
+            const matches = [...this.manifests.values()].filter(m => m.name === name);
+            if (matches.length === 1) {
+                roots.push(matches[0].root);
+            }
+        }
         if (roots.length > 1) {
-            const platform = file.platform[0] ?? (process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform);
+            const host = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
+            const platforms = [...file.platforms].map(i => file.text(i));
+            const platform = platforms.includes(host) ? host : platforms[0] ?? host;
             const preferred = roots.findIndex(root => root.endsWith(platform) || (platform !== "windows" && root.endsWith("unix")));
             if (preferred > 0) {
                 roots.unshift(...roots.splice(preferred, 1));
@@ -210,6 +221,14 @@ export class Project {
             }
         }
         await Promise.all([...paths].map(path => this.load(path)));
+        // Follow imports added after the initial workspace scan, including
+        // dependencies outside the workspace. Loaded files break cycles.
+        for (const path of paths) {
+            const dependency = this.file(path);
+            if (dependency) {
+                await this.dependencies(dependency);
+            }
+        }
     }
 
     imported(file: Source, parts: string[]): Source | undefined {

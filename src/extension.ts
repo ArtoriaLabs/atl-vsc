@@ -89,18 +89,25 @@ export function activate(context: vscode.ExtensionContext): void {
         ready = index(project);
     }
 
-    function edited(doc: vscode.TextDocument): void {
-        if (!matches(doc)) {
-            return;
-        }
-        const path = doc.uri.fsPath;
-        project.open(path, doc.getText());
-        refreshColors();
+    function updateDependencies(path: string): void {
+        const current = project;
+        const file = current.file(path);
         if (path.endsWith("atl.mod")) {
-            ready = project.index([]);
-        } else {
-            const file = project.file(path)!;
-            void project.dependencies(file);
+            ready = ready.then(() => current.index([]));
+        } else if (file) {
+            ready = ready.then(() => {
+                if (current.file(path) === file) {
+                    return current.dependencies(file);
+                }
+            });
+        }
+        refreshColors();
+    }
+
+    function edited(doc: vscode.TextDocument): void {
+        if (matches(doc)) {
+            project.open(doc.uri.fsPath, doc.getText());
+            updateDependencies(doc.uri.fsPath);
         }
     }
 
@@ -110,10 +117,7 @@ export function activate(context: vscode.ExtensionContext): void {
             return;
         }
         await project.refresh(path);
-        if (path.endsWith("atl.mod")) {
-            await project.index([]);
-        }
-        refreshColors();
+        updateDependencies(path);
     }
 
     async function navigate(doc: vscode.TextDocument, pos: vscode.Position, cancel: vscode.CancellationToken,

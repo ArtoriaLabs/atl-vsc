@@ -41,11 +41,23 @@ register("", "type", "types/resolve", "List Result FrozenMap");
 register("", "type", "types/declare", "Thread");
 register("", "namespace", dispatch, "raw math hash os");
 register("", "function", dispatch, "move len println print eprintln assert");
+register("", "function", "lower/collections/iteration", "zip");
+register("is.", "type", "lower/flow/statements", "plain shared owned");
+register("operator.", "constant", "syntax/attributes", "div index set len");
+register("synchronized.", "constant", "syntax/attributes", "readers");
+register("attribute.", "property", "lower/attributes/definitions", "usage signature owner kinds values");
+register("accepts.", "property", "lower/attributes/constraints", "kinds when repeated nullable element exact");
+register("conflicts.", "property", "lower/attributes/constraints", "with");
+register("range.", "property", "lower/attributes/definitions", "min max");
+register("exclude_range.", "property", "lower/attributes/definitions", "min max");
+register("unique.", "property", "lower/attributes/definitions", "group");
+register("deep_unique.", "property", "lower/attributes/definitions", "group through");
 register("", "function", "syntax/expressions", "checked unchecked likely unlikely");
 register("@", "decorator", "syntax/attributes", `default iter synchronized no_copy operator from_err allocator private inline no_heap pure cold depends
     retains test bench extern export static const readonly on_error immutable borrow owned borrow_mut`);
 register("#", "macro", "syntax/directives", "RELEASE DEBUG TEST BENCH HEAP_STATS");
 register("#", "macro", "target/platform", "WINDOWS LINUX MACOS ANDROID FREEBSD FREESTANDING UNIX AMD64 SSE2 ARM64");
+register("#", "macro", "target/platform", "windows linux macos android freebsd freestanding");
 
 register("raw.", "function", "lower/builtin/memory", "attribute pause callback invoke_result invoke size address data compare_mask borrow load lend lend_mut put_text take_text store view");
 register("math.", "function", dispatch, "abs sqrt sin cos tan floor ceil round log exp");
@@ -79,6 +91,11 @@ register("Thread.", "method", dispatch, "start");
 register("Thread.", "method", "lower/builtin/threads", "join join_discard");
 register("handle.", "method", shared, "adopt release destroy retain exists value weak read write");
 register("object.", "method", dispatch, "new destroy");
+register("RecordView.", "method", "lower/collections/iteration", "fields");
+register("MutableRecordView.", "method", "lower/collections/iteration", "fields");
+register("FieldView.", "property", members, "attribute");
+register("MutableFieldView.", "property", members, "attribute");
+register("entry.", "property", "lower/attributes/catalogs", "attribute function record");
 
 export function builtin(name: string): Intrinsic | undefined {
     return symbols.get(name);

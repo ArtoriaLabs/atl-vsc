@@ -57,7 +57,7 @@ export function semanticTokens(file: Source, resolver: Resolver): vscode.Semanti
             }
         } else if (file.paths.has(i) || file.text(file.parent(i) - 1) === "extern") {
             kind = "namespace";
-        } else if (file.directives.has(i - 1) || file.text(i - 2) === "#") {
+        } else if (file.directives.has(i - 1) && file.sameLine(i - 1, i)) {
             kind = "macro";
         } else {
             continue;

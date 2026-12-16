@@ -11,7 +11,7 @@ export interface Token {
 }
 
 export function identifier(text: string): boolean {
-    return /^[A-Za-z_]/.test(text);
+    return /^[A-Za-z_]\w*$/.test(text);
 }
 
 const closing = new Map([["(", ")"], ["[", "]"], ["{", "}"], ["<", ">"]]);
@@ -34,15 +34,13 @@ export function scan(source: string): Token[] {
             fragment.exec(source);
             offset = fragment.lastIndex;
             formatted = false;
-            if (source[offset] === "{") {
-                interpolation.add(tokens.length);
-            }
             if (source[offset] !== "{") {
                 if (source[offset] === '"') {
                     offset++;
                 }
                 continue;
             }
+            interpolation.add(tokens.length);
         }
         lexeme.lastIndex = offset;
         const text = lexeme.exec(source)?.[0] ?? source[offset];
