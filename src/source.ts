@@ -25,9 +25,10 @@ export interface Binding extends Site {
     iteration?: "key" | "value";
     iterators?: string[];
     pattern?: number;
-    members?: Map<string, Binding>;
+    members?: Map<string, Binding[]>;
     parameters?: Binding[];
     generics?: Binding[];
+    genericOwner?: Binding;
     bases?: number[];
     payload?: number[];
 }
@@ -39,18 +40,28 @@ export interface Import {
     exported: boolean;
 }
 
+// Conditional compilation can introduce the same name more than once.
+function add<T>(table: Map<string, T[]>, name: string, value: T): void {
+    const entries = table.get(name);
+    if (entries) {
+        entries.push(value);
+    } else {
+        table.set(name, [value]);
+    }
+}
+
 export class Source {
     readonly tokens: Token[];
     readonly occurrences = new Map<string, number[]>();
     readonly declarations = new Map<number, Binding>();
     readonly names = new Map<string, Binding[]>();
-    readonly globals = new Map<string, Binding>();
-    readonly imports = new Map<string, Import>();
+    readonly globals = new Map<string, Binding[]>();
+    readonly imports = new Map<string, Import[]>();
     readonly imported = new Map<number, Import>();
     readonly paths = new Map<number, string[]>();
     readonly attributes = new Map<number, number>();
     readonly directives = new Set<number>();
-    readonly globalMacros = new Map<string, Binding>();
+    readonly globalMacros = new Map<string, Binding[]>();
     readonly bodies = new Map<number, Binding>();
     readonly switches = new Map<number, number>();
     readonly arms = new Map<number, number>();
@@ -61,12 +72,7 @@ export class Source {
         for (let i = 0; i < this.tokens.length; i++) {
             const word = this.text(i);
             if (identifier(word)) {
-                const list = this.occurrences.get(word);
-                if (list) {
-                    list.push(i);
-                } else {
-                    this.occurrences.set(word, [i]);
-                }
+                add(this.occurrences, word, i);
             } else if (word === "@") {
                 let last = i + 1;
                 while (this.text(last + 1) === "." && identifier(this.text(last + 2))) {
@@ -133,10 +139,14 @@ export class Source {
         }
     }
 
-    lookup(i: number): Binding | undefined {
-        const name = this.text(i);
-        const candidates = this.names.get(name);
-        return candidates?.findLast(item => item.start <= i && i < item.end) ?? this.globals.get(name);
+    locals(i: number): Binding[] {
+        const candidates = this.names.get(this.text(i));
+        const nearest = candidates?.findLast(item => item.start <= i && i < item.end);
+        if (!candidates || !nearest) {
+            return [];
+        }
+        return candidates.filter(item => item.end === nearest.end && item.start <= i &&
+            this.parent(item.index) === this.parent(nearest.index));
     }
 
     private bind(index: number, kind: string, start: number, end: number, owner?: Binding): Binding {
@@ -147,20 +157,15 @@ export class Source {
         }
         this.declarations.set(index, decl);
         if (owner) {
-            owner.members!.set(name, decl);
+            add(owner.members!, name, decl);
             if (kind !== "enumMember") {
                 return decl;
             }
         } else if (start === 0) {
-            this.globals.set(name, decl);
+            add(this.globals, name, decl);
             return decl;
         }
-        const list = this.names.get(name);
-        if (list) {
-            list.push(decl);
-        } else {
-            this.names.set(name, [decl]);
-        }
+        add(this.names, name, decl);
         return decl;
     }
 
@@ -213,7 +218,7 @@ export class Source {
         if (qualified) {
             const alias = this.text(i) === "as" ? i + 1 : i - 1;
             const entry = { path, alias, exported: false };
-            this.imports.set(this.text(alias), entry);
+            add(this.imports, this.text(alias), entry);
             this.imported.set(alias, entry);
             return alias;
         }
@@ -228,7 +233,7 @@ export class Source {
             const entry = { path, name, alias, exported };
             this.imported.set(i, entry);
             this.imported.set(alias, entry);
-            this.imports.set(this.text(alias), entry);
+            add(this.imports, this.text(alias), entry);
             i = alias + 1;
             if (this.text(i) !== "," || (!grouped && !this.sameLine(i, i + 1))) {
                 break;
@@ -255,7 +260,7 @@ export class Source {
         } else if (command === "define" || command === "global_define") {
             const macro = this.bind(name, "macro", name, this.tokens.length);
             if (command === "global_define") {
-                this.globalMacros.set(this.text(name), macro);
+                add(this.globalMacros, this.text(name), macro);
             }
             const open = name + 1;
             if (this.text(open) === "(" && this.tokens[name].offset + this.text(name).length === this.tokens[open].offset) {
@@ -266,9 +271,10 @@ export class Source {
                 macro.initializer = open;
             }
         } else if (command === "undef" || command === "global_undef") {
-            const decl = this.lookup(name);
-            if (decl?.kind === "macro") {
-                decl.end = end;
+            for (const decl of this.locals(name)) {
+                if (decl.kind === "macro") {
+                    decl.end = end;
+                }
             }
             if (command === "global_undef") {
                 this.globalMacros.delete(this.text(name));
@@ -288,6 +294,7 @@ export class Source {
                 j++;
             }
             const param = this.bind(j, "typeParameter", j, end);
+            param.genericOwner = decl;
             decl.generics.push(param);
             if (this.text(++j) === "=") {
                 param.type = j + 1;

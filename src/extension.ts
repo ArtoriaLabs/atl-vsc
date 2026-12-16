@@ -129,20 +129,27 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         const i = tokenAt(file, doc.offsetAt(pos));
         const resolver = new Resolver(project);
-        const target = resolver.resolve(file, i);
-        if (!target) {
+        const targets = resolver.resolveAll(file, i);
+        if (!targets.length) {
             return;
         }
-        if (!references && target instanceof Source) {
-            return [new vscode.Location(vscode.Uri.file(target.path), new vscode.Position(0, 0))];
-        }
-        if (!references && target !== file.declarations.get(i)) {
-            const definition = target instanceof Intrinsic ? target.definition(project) : target;
-            if (definition && !(definition instanceof Source)) {
-                return [location(definition)];
+        if (!references && !file.declarations.has(i)) {
+            const definitions: vscode.Location[] = [];
+            for (const target of targets) {
+                if (target instanceof Source) {
+                    definitions.push(new vscode.Location(vscode.Uri.file(target.path), new vscode.Position(0, 0)));
+                } else {
+                    const definition = target instanceof Intrinsic ? target.definition(project) : target;
+                    if (definition) {
+                        definitions.push(location(definition));
+                    }
+                }
+            }
+            if (definitions.length) {
+                return definitions;
             }
         }
-        return resolver.references(target, references?.includeDeclaration ?? false).map(location);
+        return resolver.references(targets, references?.includeDeclaration ?? false).map(location);
     }
 
     rebuild();
@@ -179,7 +186,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 await ready;
                 const file = project.file(doc.uri.fsPath);
                 if (file && !token.isCancellationRequested) {
-                    return semanticTokens(file, new Resolver(project));
+                    return semanticTokens(file, new Resolver(project, false));
                 }
             },
         }, legend),

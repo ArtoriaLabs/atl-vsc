@@ -12,6 +12,7 @@ interface Type {
     name: string;
     decl?: Binding;
     args?: Type[];
+    alternatives?: Type[];
 }
 
 const functions = new Set(["function", "method"]);
@@ -25,11 +26,32 @@ function declared(decl: Binding, args?: Type[]): Type {
     return { name: decl.file.text(decl.index), decl, args };
 }
 
+function choices(value: Type): Type[] {
+    return value.alternatives ?? [value];
+}
+
+function combine(values: Type[]): Type {
+    if (values.length <= 1) {
+        return values[0] ?? unknown;
+    }
+    const alternatives = [...new Set(values.flatMap(choices))].filter(t => t !== unknown);
+    if (alternatives.length < 2) {
+        return alternatives[0] ?? unknown;
+    }
+    return { ...alternatives[0], alternatives };
+}
+
 function unwrap(value: Type): Type {
+    if (value.alternatives) {
+        return combine(value.alternatives.map(unwrap));
+    }
     return value.name === "Result" ? value.args?.[0] ?? unknown : value;
 }
 
 function element(value: Type): Type {
+    if (value.alternatives) {
+        return combine(value.alternatives.map(element));
+    }
     if (value.name === "string") {
         return type("uint8");
     }
@@ -43,42 +65,51 @@ function memberAccess(file: Source, i: number): boolean {
 // Keep resolution caches for one request only. They may depend on unsaved
 // changes in any file along an import, inheritance or return-type chain.
 export class Resolver {
-    private readonly targets = new Map<Source, Map<number, Target | undefined>>();
+    private readonly targets = new Map<Source, Map<number, Target[]>>();
     private readonly types = new Map<Source, Map<number, Type>>();
     private readonly macros = new Map<string, Binding[]>();
+    private readonly instances = new Map<Binding, Type[]>();
+    private readonly implementations = new Map<Binding, Binding[]>();
     private depth = 0;
 
-    constructor(readonly project: Project) {
+    constructor(readonly project: Project, private readonly navigation = true) {
         for (const file of project.files.values()) {
-            for (const [name, macro] of file.globalMacros) {
+            for (const [name, macros] of file.globalMacros) {
                 const group = this.macros.get(name) ?? [];
-                group.push(macro);
+                group.push(...macros);
                 this.macros.set(name, group);
             }
         }
     }
 
     resolve(file: Source, i: number): Target | undefined {
+        return this.resolveAll(file, i)[0];
+    }
+
+    resolveAll(file: Source, i: number): Target[] {
         if (this.depth > 80 || !identifier(file.text(i))) {
-            return;
+            return [];
         }
         let cache = this.targets.get(file);
         if (!cache) {
             cache = new Map();
             this.targets.set(file, cache);
         }
-        if (cache.has(i)) {
-            return cache.get(i);
+        const cached = cache.get(i);
+        if (cached) {
+            return cached;
         }
-        cache.set(i, undefined);
+        cache.set(i, []);
         this.depth++;
-        const target = this.lookup(file, i);
+        const found = this.lookup(file, i);
         this.depth--;
-        cache.set(i, target);
-        return target;
+        const targets = Array.isArray(found) ? found : found ? [found] : [];
+        const unique = targets.length > 1 ? [...new Set(targets)] : targets;
+        cache.set(i, unique);
+        return unique;
     }
 
-    private lookup(file: Source, i: number): Target | undefined {
+    private lookup(file: Source, i: number): Target | Target[] | undefined {
         const word = file.text(i);
         const decl = file.declarations.get(i);
         if (decl) {
@@ -95,11 +126,11 @@ export class Resolver {
             return builtin("#" + word);
         }
         if (memberAccess(file, i)) {
-            const left = this.resolve(file, i - 2);
-            if (left instanceof Source) {
-                return this.project.exported(left, word);
+            const modules = this.resolveAll(file, i - 2).filter(t => t instanceof Source);
+            if (modules.length) {
+                return modules.flatMap(module => this.project.exported(module, word));
             }
-            return this.member(this.receiver(file, i), word);
+            return choices(this.receiver(file, i)).flatMap(owner => this.members(owner, word));
         }
         if (file.text(i - 1) === "is" && builtin("is." + word)) {
             return builtin("is." + word);
@@ -115,21 +146,31 @@ export class Resolver {
         if (word === "this" || word === "base") {
             const owner = file.enclosing(i, records);
             if (word === "base" && owner?.bases?.length) {
-                return this.readType(file, owner.bases[0]).decl;
+                return this.resolveAll(file, owner.bases[0]);
             }
             return owner;
         }
         const open = file.parent(i);
         if (file.text(i + 1) === ":" && ["(", "{", ","].includes(file.text(i - 1))) {
-            const target = this.resolve(file, this.beforeArguments(file, open));
-            if (target && !(target instanceof Intrinsic || target instanceof Source)) {
-                const label = target.parameters?.find(p => p.file.text(p.index) === word) ?? target.members?.get(word);
-                if (label) {
-                    return label;
+            const labels: Target[] = [];
+            for (const target of this.resolveAll(file, this.beforeArguments(file, open))) {
+                if (target instanceof Intrinsic || target instanceof Source) {
+                    continue;
                 }
-                if (target.file.path.endsWith("attributes.atl")) {
-                    return builtin(target.file.text(target.index) + "." + word);
+                const param = target.parameters?.find(p => p.file.text(p.index) === word);
+                if (param) {
+                    labels.push(param);
+                } else if (target.members?.has(word)) {
+                    labels.push(...target.members.get(word)!);
+                } else if (target.file.path.endsWith("attributes.atl")) {
+                    const property = builtin(target.file.text(target.index) + "." + word);
+                    if (property) {
+                        labels.push(property);
+                    }
                 }
+            }
+            if (labels.length) {
+                return labels;
             }
         }
         if (file.text(open - 2) === "@") {
@@ -139,7 +180,7 @@ export class Resolver {
             }
             const next = file.unqualified(file.after(open));
             if (attr === "iter") {
-                return file.globals.get(file.text(next + 1))?.members?.get(word);
+                return file.globals.get(file.text(next + 1))?.flatMap(t => t.members?.get(word) ?? []);
             }
             if (["depends", "retains", "allocator"].includes(attr)) {
                 const fn = file.declarations.get(next + 1);
@@ -149,14 +190,27 @@ export class Resolver {
                 }
             }
         }
-        const local = file.lookup(i);
-        if (local) {
-            return local;
+        const imported = file.imported.get(i);
+        if (!imported) {
+            const locals = file.locals(i);
+            if (locals.length) {
+                return locals;
+            }
         }
-        const entry = file.imported.get(i) ?? file.imports.get(word);
-        if (entry) {
-            const target = this.project.imported(file, entry.path);
-            return target && entry.name ? this.project.exported(target, entry.name) : target;
+        const globals = imported ? undefined : file.globals.get(word);
+        const entries = imported ? [imported] : file.imports.get(word);
+        if (globals || entries) {
+            const targets: Target[] = [...globals ?? []];
+            for (const entry of entries ?? []) {
+                for (const source of this.project.imported(file, entry.path)) {
+                    if (entry.name) {
+                        targets.push(...this.project.exported(source, entry.name));
+                    } else {
+                        targets.push(source);
+                    }
+                }
+            }
+            return targets;
         }
         if (file.directives.has(i - 1) && file.sameLine(i - 1, i)) {
             return builtin("#" + word) ?? this.globalMacro(file, word);
@@ -164,7 +218,8 @@ export class Resolver {
         return builtin(word) ?? this.globalMacro(file, word);
     }
 
-    private globalMacro(file: Source, word: string): Binding | undefined {
+    private globalMacro(file: Source, word: string): Binding[] {
+        const matches: Binding[] = [];
         for (const decl of this.macros.get(word) ?? []) {
             if (file === decl.file) {
                 continue;
@@ -172,46 +227,72 @@ export class Resolver {
             const reachable = new Set([decl.file]);
             for (const source of reachable) {
                 for (const path of new Set(source.paths.values())) {
-                    const target = this.project.imported(source, path);
-                    if (target === file) {
-                        return decl;
-                    }
-                    if (target) {
+                    for (const target of this.project.imported(source, path)) {
                         reachable.add(target);
                     }
                 }
+                if (reachable.has(file)) {
+                    matches.push(decl);
+                    break;
+                }
             }
         }
+        return matches;
     }
 
-    private member(owner: Type, name: string, seen = new Set<Binding>()): Target | undefined {
+    private members(owner: Type, name: string, seen = new Set<Binding>()): Target[] {
         const decl = owner.decl;
-        if (decl && !seen.has(decl)) {
+        if (decl) {
+            if (seen.has(decl)) {
+                return [];
+            }
             seen.add(decl);
             const found = decl.members?.get(name);
             if (found) {
+                if (this.navigation && decl.kind === "interface") {
+                    return [...found, ...this.implementers(decl).flatMap(t => t.members?.get(name) ?? [])];
+                }
                 return found;
             }
-            for (const base of decl.bases ?? []) {
-                if (decl.kind === "enum" || decl.kind === "bitflags") {
-                    break;
-                }
-                const inherited = this.member(this.readType(decl.file, base), name, seen);
-                if (inherited) {
+            if (decl.bases && decl.kind !== "enum" && decl.kind !== "bitflags") {
+                const inherited = decl.bases.flatMap(base => choices(this.readType(decl.file, base))
+                    .flatMap(parent => this.members(parent, name, seen)));
+                if (inherited.length) {
                     return inherited;
                 }
             }
             if (name === "new") {
-                return decl;
-            }
-            if (decl.kind === "type") {
-                return builtinMember("string", name);
+                return [decl];
             }
         }
-        if (["RecordView", "MutableRecordView", "FieldView", "MutableFieldView"].includes(owner.name)) {
-            return builtinMember(owner.name, name);
+        let group = decl?.kind ?? owner.name;
+        if (decl?.kind === "type") {
+            group = "string";
+        } else if (["RecordView", "MutableRecordView", "FieldView", "MutableFieldView"].includes(owner.name)) {
+            group = owner.name;
         }
-        return owner.name ? builtinMember(decl?.kind ?? owner.name, name) : undefined;
+        const intrinsic = owner.name && builtinMember(group, name);
+        return intrinsic ? [intrinsic] : [];
+    }
+
+    private implementers(contract: Binding): Binding[] {
+        const cached = this.implementations.get(contract);
+        if (cached) {
+            return cached;
+        }
+        const records: Binding[] = [];
+        this.implementations.set(contract, records);
+        for (const file of this.project.files.values()) {
+            for (const decl of file.bodies.values()) {
+                if (decl.kind !== "class" && decl.kind !== "struct") {
+                    continue;
+                }
+                if (decl.bases?.some(base => choices(this.readType(file, base)).some(t => t.decl === contract))) {
+                    records.push(decl);
+                }
+            }
+        }
+        return records;
     }
 
     private beforeArguments(file: Source, open: number): number {
@@ -224,15 +305,81 @@ export class Resolver {
             return this.contextualType(file, i);
         }
         const owner = this.at(file, left);
+        if (owner.alternatives) {
+            return combine(owner.alternatives.map(value => this.specialize(file, i, value)));
+        }
+        return this.specialize(file, i, owner);
+    }
+
+    private specialize(file: Source, i: number, owner: Type): Type {
         if (owner.decl?.kind === "typeParameter") {
             // Specialization tests narrow the parameter for this branch only.
             for (let p = file.parent(i); p >= 0; p = file.parent(p)) {
-                if (file.text(p) === "{" && file.text(p - 2) === "is" && this.resolve(file, p - 3) === owner.decl) {
-                    return file.text(p - 1) === "shared" ? type("Shared") : this.readType(file, p - 1);
+                if (file.text(p) === "{" && file.text(p - 2) === "is" && this.resolveAll(file, p - 3).includes(owner.decl)) {
+                    const test = file.text(p - 1);
+                    if (test === "shared") {
+                        return type("Shared");
+                    }
+                    if (test !== "owned" && test !== "plain") {
+                        return this.readType(file, p - 1);
+                    }
                 }
+            }
+            const candidates = this.specializations(owner.decl);
+            if (candidates.length) {
+                return combine(candidates);
             }
         }
         return owner;
+    }
+
+    // Follow actual uses of the generic declaration, including forwarding
+    // through another generic. Cache before descending to break cycles.
+    private specializations(param: Binding): Type[] {
+        const known = this.instances.get(param);
+        if (known) {
+            return known;
+        }
+        this.instances.set(param, []);
+        const generic = param.genericOwner;
+        if (!generic?.generics) {
+            return [];
+        }
+        const results = new Set<Type>();
+        const position = generic.generics.indexOf(param);
+        const add = (arg: Type) => {
+            for (const value of choices(arg)) {
+                if (value.decl?.kind === "typeParameter") {
+                    for (const concrete of this.specializations(value.decl)) {
+                        results.add(concrete);
+                    }
+                } else if (value.name) {
+                    results.add(value);
+                }
+            }
+        };
+        if (param.type !== undefined) {
+            add(this.readType(param.file, param.type));
+        }
+        if (this.navigation) {
+            for (const { file, index } of this.references([generic], false)) {
+                const open = index + 1;
+                if (file.text(open) === "<" && file.tokens[open].pair > open) {
+                    const arg = this.typeArgs(file, open)[position];
+                    if (arg) {
+                        add(arg);
+                    }
+                } else if (file.text(open) === "(" && generic.parameters) {
+                    const arg = this.inferArguments(file, open, generic)[position];
+                    if (arg) {
+                        add(arg);
+                    }
+                }
+            }
+        }
+        const instances = [...results];
+        this.instances.set(param, instances);
+        return instances;
     }
 
     private contextualType(file: Source, i: number): Type {
@@ -254,7 +401,6 @@ export class Resolver {
     }
 
     private payload(file: Source, variant: number, arg: number): Type {
-        const target = this.resolve(file, variant);
         let receiver = this.receiver(file, variant);
         if (file.text(variant - 3) === "is") {
             receiver = this.at(file, variant - 4);
@@ -268,21 +414,28 @@ export class Resolver {
         if (receiver.name === "Result") {
             return file.text(variant) === "Err" ? this.errorType(receiver, file) : unwrap(receiver);
         }
-        if (target && !(target instanceof Intrinsic || target instanceof Source)) {
+        const types: Type[] = [];
+        for (const target of this.resolveAll(file, variant)) {
+            if (target instanceof Intrinsic || target instanceof Source) {
+                continue;
+            }
             const spec = target.payload?.[position];
             if (spec !== undefined) {
-                return this.readType(target.file, spec, receiver);
+                types.push(this.readType(target.file, spec, receiver));
             }
         }
-        return unknown;
+        return combine(types);
     }
 
     private errorType(result: Type, file: Source): Type {
+        if (result.alternatives) {
+            return combine(result.alternatives.map(t => this.errorType(t, file)));
+        }
         if (result.args?.[1]) {
             return result.args[1];
         }
-        const common = this.project.imported(file, ["std", "errors"])?.globals.get("CommonError");
-        return common ? declared(common) : unknown;
+        const common = this.project.imported(file, ["std", "errors"]).flatMap(f => f.globals.get("CommonError") ?? []);
+        return combine(common.map(t => declared(t)));
     }
 
     private typeArgs(file: Source, open: number, context?: Type): Type[] {
@@ -299,25 +452,28 @@ export class Resolver {
     }
 
     private readType(file: Source, i: number, context?: Type): Type {
+        if (context?.alternatives) {
+            return combine(context.alternatives.map(t => this.readType(file, i, t)));
+        }
         i = file.unqualified(i);
         if (file.text(i + 1) === ".") {
             i += 2;
         }
-        const target = this.resolve(file, i);
+        const targets = this.resolveAll(file, i);
         let result = type(file.text(i));
         let j = i + 1;
         if (file.text(j) === "<" && file.tokens[j].pair > j) {
             result.args = this.typeArgs(file, j, context);
             j = file.after(j);
         }
-        if (target && !(target instanceof Intrinsic || target instanceof Source)) {
-            const index = context?.decl?.generics?.indexOf(target) ?? -1;
-            result = context?.args?.[index] ?? declared(target, result.args);
-            if (index >= 0 && !context?.args?.[index] && target.type !== undefined && this.depth < 80) {
-                this.depth++;
-                result = this.readType(target.file, target.type, context);
-                this.depth--;
-            }
+        if (targets.length) {
+            result = combine(targets.map(target => {
+                if (target instanceof Intrinsic || target instanceof Source) {
+                    return result;
+                }
+                const index = context?.decl?.generics?.indexOf(target) ?? -1;
+                return context?.args?.[index] ?? declared(target, result.args);
+            }));
         }
         while (file.text(j) === "[" || file.text(j) === "?") {
             if (file.text(j) === "[") {
@@ -420,15 +576,16 @@ export class Resolver {
         }
         if (word === "]") {
             const owner = this.at(file, file.tokens[i].pair - 1);
-            const get = owner.decl?.members?.get("get");
-            if (get?.type) {
-                return this.readType(get.file, get.type, owner);
+            const getters = owner.decl?.members?.get("get");
+            if (getters?.length) {
+                return combine(getters.map(get => get.type ? this.readType(get.file, get.type, owner) : unknown));
             }
             return file.text(i + 1) === "{" ? type("array", owner) : type("Result", element(owner));
         }
         if (word === ">" && file.tokens[i].pair >= 0) {
             const open = file.tokens[i].pair;
-            return { ...this.at(file, open - 1), args: this.typeArgs(file, open) };
+            const args = this.typeArgs(file, open);
+            return combine(choices(this.at(file, open - 1)).map(t => ({ ...t, args })));
         }
         if (word === ")") {
             const open = file.tokens[i].pair;
@@ -451,13 +608,17 @@ export class Resolver {
     }
 
     private namedType(file: Source, i: number, open?: number): Type {
-        const target = this.resolve(file, i);
+        const targets = this.resolveAll(file, i);
+        return combine(targets.map(target => this.targetType(file, i, target, open)));
+    }
+
+    private targetType(file: Source, i: number, target: Target, open?: number): Type {
         const name = file.text(i);
         const owner = memberAccess(file, i) ? this.receiver(file, i) : unknown;
         if (name === "new" && owner.name) {
             return type("Result", owner);
         }
-        if (target instanceof Source || !target) {
+        if (target instanceof Source) {
             return unknown;
         }
         if (target instanceof Intrinsic) {
@@ -486,7 +647,7 @@ export class Resolver {
                 }
                 return this.expression(file, arg + 1);
             }
-            return this.intrinsicType(file, name, owner);
+            return combine(choices(owner).map(t => this.intrinsicType(file, name, t)));
         }
         if (records.has(target.kind)) {
             return declared(target);
@@ -514,6 +675,12 @@ export class Resolver {
         }
         if (target.type !== undefined) {
             let context = owner;
+            if (owner.alternatives && target.owner) {
+                const matches = owner.alternatives.filter(t => t.decl === target.owner);
+                if (matches.length) {
+                    context = combine(matches);
+                }
+            }
             if (open && target.generics) {
                 const args = file.text(i + 1) === "<" ? this.typeArgs(file, i + 1) : this.inferArguments(file, open, target);
                 context = declared(target, args);
@@ -531,17 +698,16 @@ export class Resolver {
     }
 
     private metadata(file: Source, name: string, ...args: Type[]): Type {
-        const module = this.project.imported(file, ["std", "attributes"]);
-        const decl = module && this.project.exported(module, name);
-        return decl ? declared(decl, args) : type(name, ...args);
+        const decls = this.project.imported(file, ["std", "attributes"]).flatMap(m => this.project.exported(m, name));
+        return decls.length ? combine(decls.map(t => declared(t, args))) : type(name, ...args);
     }
 
     private iteration(value: Type, key: boolean): Type {
         const methods = value.decl?.iterators;
         if (methods && (!key || methods.length > 1)) {
-            const fn = value.decl?.members?.get(methods[key ? 0 : methods.length - 1]);
-            if (fn?.type) {
-                return element(this.readType(fn.file, fn.type, value));
+            const views = value.decl?.members?.get(methods[key ? 0 : methods.length - 1]);
+            if (views?.length) {
+                return combine(views.map(fn => fn.type ? element(this.readType(fn.file, fn.type, value)) : unknown));
             }
         }
         if (key) {
@@ -683,18 +849,23 @@ export class Resolver {
         }
     }
 
-    references(target: Target, includeDeclaration: boolean): Site[] {
+    references(targets: Target[], includeDeclaration: boolean): Site[] {
         const result: Site[] = [];
         const names = new Set<string>();
-        if (!(target instanceof Source)) {
-            names.add(target instanceof Intrinsic ? target.name : target.file.text(target.index));
+        const modules = targets.some(t => t instanceof Source);
+        const matches = (file: Source, i: number) => this.resolveAll(file, i).some(t => targets.includes(t));
+        for (const target of targets) {
+            if (!(target instanceof Source)) {
+                names.add(target instanceof Intrinsic ? target.name : target.file.text(target.index));
+            }
         }
-        const local = !(target instanceof Source || target instanceof Intrinsic) && !target.owner &&
+        const target = targets[0];
+        const local = targets.length === 1 && !(target instanceof Source || target instanceof Intrinsic) && !target.owner &&
             target.start > 0 && target.kind !== "macro" && target.kind !== "parameter";
-        if (!local && !(target instanceof Source || target instanceof Intrinsic)) {
+        if (!local && !modules) {
             for (const file of this.project.files.values()) {
-                for (const [name, entry] of file.imports) {
-                    if (entry.exported && entry.name !== name && this.resolve(file, entry.alias) === target) {
+                for (const [name, entries] of file.imports) {
+                    if (entries.some(entry => entry.exported && entry.name !== name && matches(file, entry.alias))) {
                         names.add(name);
                     }
                 }
@@ -703,19 +874,19 @@ export class Resolver {
         const files = local ? [target.file] : this.project.files.values();
         for (const file of files) {
             const candidates = new Set(names);
-            if (target instanceof Source) {
+            if (modules) {
                 for (const index of file.paths.keys()) {
                     candidates.add(file.text(index));
                 }
             }
-            for (const [alias, entry] of file.imports) {
-                if (entry.name ? names.has(entry.name) : target instanceof Source) {
+            for (const [alias, entries] of file.imports) {
+                if (entries.some(entry => entry.name ? names.has(entry.name) : modules)) {
                     candidates.add(alias);
                 }
             }
             for (const name of candidates) {
                 for (const index of file.occurrences.get(name) ?? []) {
-                    if (this.resolve(file, index) !== target) {
+                    if (!matches(file, index)) {
                         continue;
                     }
                     if (includeDeclaration || !file.declarations.has(index)) {

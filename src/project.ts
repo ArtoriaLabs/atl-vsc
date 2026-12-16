@@ -3,7 +3,7 @@
 
 import { readFile } from "node:fs/promises";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { Binding, Source } from "./source";
+import { Binding, Import, Source } from "./source";
 
 function key(path: string): string {
     return process.platform === "win32" ? path.toLowerCase() : path;
@@ -192,15 +192,6 @@ export class Project {
                 roots.push(matches[0].root);
             }
         }
-        if (roots.length > 1) {
-            const host = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
-            const platforms = [...file.platforms].map(i => file.text(i));
-            const platform = platforms.includes(host) ? host : platforms[0] ?? host;
-            const preferred = roots.findIndex(root => root.endsWith(platform) || (platform !== "windows" && root.endsWith("unix")));
-            if (preferred > 0) {
-                roots.unshift(...roots.splice(preferred, 1));
-            }
-        }
         return roots.map(root => rest.length ? join(root, ...rest) + ".atl" : join(root, "atl.mod"));
     }
 
@@ -231,29 +222,29 @@ export class Project {
         }
     }
 
-    imported(file: Source, parts: string[]): Source | undefined {
+    imported(file: Source, parts: string[]): Source[] {
+        const sources: Source[] = [];
         for (const path of this.targets(file, parts)) {
             const target = this.file(path);
             if (target) {
-                return target;
+                sources.push(target);
             }
         }
+        return sources;
     }
 
-    exported(file: Source, name: string, seen = new Set<Source>()): Binding | undefined {
-        const local = file.globals.get(name);
-        if (local) {
-            return local;
+    exported(file: Source, name: string, seen = new Set<Import>()): Binding[] {
+        const declarations = [...file.globals.get(name) ?? []];
+        for (const entry of file.imports.get(name) ?? []) {
+            if (!entry.exported || !entry.name || seen.has(entry)) {
+                continue;
+            }
+            seen.add(entry);
+            for (const target of this.imported(file, entry.path)) {
+                declarations.push(...this.exported(target, entry.name, seen));
+            }
         }
-        const entry = file.imports.get(name);
-        if (!entry?.exported || !entry.name || seen.has(file)) {
-            return;
-        }
-        seen.add(file);
-        const target = this.imported(file, entry.path);
-        if (target) {
-            return this.exported(target, entry.name, seen);
-        }
+        return declarations;
     }
 
     compiler(): string | undefined {
