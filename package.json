@@ -90,7 +90,9 @@
         ],
         "configurationDefaults": {
             "[atl]": {
-                "editor.semanticHighlighting.enabled": true
+                "editor.semanticHighlighting.enabled": true,
+                "editor.insertSpaces": false,
+                "editor.detectIndentation": false
             }
         },
         "configuration": {
