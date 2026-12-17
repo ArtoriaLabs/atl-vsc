@@ -51,7 +51,10 @@ export class Builtins {
 
     member(type: string, name: string): Intrinsic | undefined {
         let group = type;
-        if (/^u?int\d+$/.test(type)) {
+        if (type === "bytes") {
+            return this.get("bytes." + name) ?? this.member("List", name);
+        }
+        if (type === "byte" || /^u?int\d+$/.test(type)) {
             group = "integer";
         } else if (/^float\d+$/.test(type)) {
             group = "float";
