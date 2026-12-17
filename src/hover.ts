@@ -1,7 +1,7 @@
 // Artoria (ATL) - Copyright (c) 2026 ArtoriaLabs
 // SPDX-License-Identifier: MIT
 
-import { Binding, Source } from "./source";
+import { type Binding, Source } from "./source";
 
 // Include qualified attributes and their balanced arguments. A comment
 // above a run of annotations documents the declaration below them.

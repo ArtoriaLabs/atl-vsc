@@ -1,7 +1,7 @@
 // Artoria (ATL) - Copyright (c) 2026 ArtoriaLabs
 // SPDX-License-Identifier: MIT
 
-import { identifier, scan, Token } from "./lexer";
+import { identifier, scan, type Token } from "./lexer";
 
 export const records = new Set(["struct", "class", "interface", "enum", "bitflags", "oneof", "type"]);
 export const keywords = new Set([
@@ -23,9 +23,11 @@ export interface Binding extends Site {
     headerStart?: number;
     headerEnd?: number;
     type?: number;
+    alias?: number;
     initializer?: number;
     iteration?: "key" | "value";
     iterators?: string[];
+    indexer?: Binding;
     pattern?: number;
     members?: Map<string, Binding[]>;
     parameters?: Binding[];
@@ -122,7 +124,10 @@ export class Source {
         if (!identifier(this.text(i))) {
             return i;
         }
-        i += this.text(i + 1) === "." ? 3 : 1;
+        i++;
+        while (this.text(i) === "." && identifier(this.text(i + 1))) {
+            i += 2;
+        }
         if (this.text(i) === "<") {
             i = this.after(i);
         }
@@ -185,11 +190,17 @@ export class Source {
             } else if (p < 0 && (word === "from" || word === "import") &&
                 (!this.sameLine(i - 1, i) || this.text(i - 1) === ";")) {
                 i = this.importStatement(i);
-            } else if (p < 0 && records.has(word)) {
-                i = this.record(i);
+            } else if ((p < 0 || owner?.kind === "class" || owner?.kind === "struct") && records.has(word)) {
+                i = this.record(i, owner);
             } else if (word === "func" && identifier(this.text(i + 1))) {
                 const record = owner?.members ? owner : undefined;
                 const fn = this.bind(i + 1, record ? "method" : "function", 0, this.tokens.length, record);
+                if (record) {
+                    const operator = this.attributeArgument(i, "operator");
+                    if (operator !== undefined && this.text(operator) === "index") {
+                        record.indexer = fn;
+                    }
+                }
                 i = this.signature(i + 2, fn);
             } else if (word === "var" || word === "const") {
                 i = this.variables(i, owner && records.has(owner.kind) ? owner : undefined);
@@ -332,26 +343,41 @@ export class Source {
         return hasBody ? i : i - 1;
     }
 
-    private record(i: number): number {
-        const decl = this.bind(i + 1, this.text(i), 0, this.tokens.length);
-        decl.members = new Map();
+    private attributeArgument(i: number, attribute: string): number | undefined {
         for (let j = i - 1; j >= 0;) {
             const name = this.text(j) === ")" ? this.tokens[j].pair - 1 : j;
-            if (this.text(name - 1) !== "@") {
+            let start = name - 1;
+            while (this.text(start) === ".") {
+                start -= 2;
+            }
+            if (this.attributes.get(start) !== name) {
                 break;
             }
-            if (this.text(name) === "iter") {
-                decl.iterators = [this.text(name + 2)];
-                if (this.text(name + 3) === ",") {
-                    decl.iterators.push(this.text(name + 4));
-                }
+            if (start + 1 === name && this.text(name) === attribute && this.text(name + 1) === "(") {
+                return name + 2;
             }
-            j = name - 2;
+            j = start - 1;
+        }
+    }
+
+    private record(i: number, owner?: Binding): number {
+        const decl = this.bind(i + 1, this.text(i), 0, this.tokens.length, owner);
+        decl.members = new Map();
+        const iter = this.attributeArgument(i, "iter");
+        if (iter !== undefined) {
+            decl.iterators = [this.text(iter)];
+            if (this.text(iter + 1) === ",") {
+                decl.iterators.push(this.text(iter + 2));
+            }
         }
         i = this.typeParameters(i + 2, decl);
         if (decl.kind === "type") {
             if (this.text(i) === "=") {
-                return this.signature(i + 2, decl);
+                if (this.text(i + 1) === "func") {
+                    return this.signature(i + 2, decl);
+                }
+                decl.alias = i + 1;
+                return this.body(this.typeEnd(decl.alias), decl);
             }
             i++;
         }
@@ -372,6 +398,13 @@ export class Source {
         }
         this.parameters(i, decl);
         i = this.after(i);
+        if (this.text(decl.index) === "new" && this.text(i) === ":" &&
+            this.text(i + 1) === "base" && this.text(i + 2) === "." && this.text(i + 3) === "new" && this.text(i + 4) === "(") {
+            i = this.after(i + 4);
+            if (this.text(i) === "?") {
+                i++;
+            }
+        }
         if ((identifier(this.text(i)) && !keywords.has(this.text(i))) || (this.text(i) === "@" && this.sameLine(i - 1, i))) {
             decl.type = i;
             i = this.typeEnd(i);

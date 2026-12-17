@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { readFile } from "node:fs/promises";
-import { delimiter, dirname, join, resolve } from "node:path";
-import { Binding, Import, Source } from "./source";
+import { delimiter, dirname, join, resolve, sep } from "node:path";
+import { type Binding, type Import, Source } from "./source";
 
 function key(path: string): string {
     return process.platform === "win32" ? path.toLowerCase() : path;
@@ -262,6 +262,11 @@ export class Project {
             }
         }
         return declarations;
+    }
+
+    inStdlib(file: Source): boolean {
+        const builtin = this.builtinSource();
+        return !!builtin && key(file.path).startsWith(key(dirname(builtin.path)) + sep);
     }
 
     builtinSource(): Source | undefined {

@@ -1,7 +1,7 @@
 // Artoria (ATL) - Copyright (c) 2026 ArtoriaLabs
 // SPDX-License-Identifier: MIT
 
-import { Binding, Source } from "./source";
+import { type Binding, Source } from "./source";
 
 export class Intrinsic {
     readonly name: string;
@@ -31,7 +31,8 @@ export class Builtins {
                 if (marker === "attribute") {
                     this.add("@", decl, "decorator");
                 } else if (marker !== "private") {
-                    const namespace = ["os", "hash", "math"].includes(file.text(decl.index));
+                    const namespace = decl.members?.size && [...decl.members.values()].every(group =>
+                        group.every(item => item.kind === "method" && file.text(item.index - 2) === "static"));
                     const kind = decl.members ? "type" : decl.kind;
                     this.add("", decl, namespace ? "namespace" : kind);
                 }
@@ -51,10 +52,7 @@ export class Builtins {
 
     member(type: string, name: string): Intrinsic | undefined {
         let group = type;
-        if (type === "bytes") {
-            return this.get("bytes." + name) ?? this.member("List", name);
-        }
-        if (type === "byte" || /^u?int\d+$/.test(type)) {
+        if (/^u?int\d+$/.test(type)) {
             group = "integer";
         } else if (/^float\d+$/.test(type)) {
             group = "float";

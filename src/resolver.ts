@@ -4,7 +4,7 @@
 import { builtins, Intrinsic } from "./builtins";
 import { identifier } from "./lexer";
 import { Project } from "./project";
-import { Binding, keywords, records, Site, Source } from "./source";
+import { type Binding, keywords, records, type Site, Source } from "./source";
 
 export type Target = Source | Binding | Intrinsic;
 
@@ -13,6 +13,7 @@ interface Type {
     decl?: Binding;
     args?: Type[];
     alternatives?: Type[];
+    outer?: Type;
 }
 
 const functions = new Set(["function", "method"]);
@@ -71,6 +72,7 @@ export class Resolver {
     private readonly macros = new Map<string, Binding[]>();
     private readonly instances = new Map<Binding, Type[]>();
     private readonly implementations = new Map<Binding, Binding[]>();
+    private readonly aliases = new Map<Binding, Type>();
     private depth = 0;
 
     constructor(readonly project: Project, private readonly navigation = true) {
@@ -148,7 +150,8 @@ export class Resolver {
         if (word === "this" || word === "base") {
             const owner = file.enclosing(i, records);
             if (word === "base" && owner?.bases?.length) {
-                return this.resolveAll(file, owner.bases[0]);
+                const parent = this.readType(file, owner.bases[0]);
+                return parent.decl;
             }
             return owner;
         }
@@ -165,11 +168,6 @@ export class Resolver {
                     labels.push(param);
                 } else if (declaration.members?.has(word)) {
                     labels.push(...declaration.members.get(word)!);
-                } else if (this.project.imported(file, ["std", "attributes"]).includes(declaration.file)) {
-                    const property = this.builtin.get(declaration.file.text(declaration.index) + "." + word);
-                    if (property) {
-                        labels.push(property);
-                    }
                 }
             }
             if (labels.length) {
@@ -178,8 +176,9 @@ export class Resolver {
         }
         if (file.text(open - 2) === "@") {
             const attr = file.text(open - 1);
-            if (attr === "operator" || attr === "synchronized") {
-                return this.builtin.get(attr + "." + word);
+            const option = this.builtin.get(attr + "." + word);
+            if (option?.kind === "enumMember") {
+                return option;
             }
             const next = file.unqualified(file.after(open));
             if (attr === "iter") {
@@ -198,6 +197,14 @@ export class Resolver {
             const locals = file.locals(i);
             if (locals.length) {
                 return locals;
+            }
+        }
+        if (!imported) {
+            for (let scope = file.enclosing(i, records); scope; scope = scope.owner) {
+                const nested = scope.members?.get(word)?.filter(member => records.has(member.kind));
+                if (nested?.length) {
+                    return nested;
+                }
             }
         }
         const globals = imported ? undefined : file.globals.get(word);
@@ -245,6 +252,10 @@ export class Resolver {
 
     private members(owner: Type, name: string, seen = new Set<Binding>()): Target[] {
         const decl = owner.decl;
+        if (decl && this.builtin.declarations.has(decl)) {
+            const builtin = this.builtin.member(owner.name, name);
+            return builtin ? [builtin] : [];
+        }
         if (decl) {
             if (seen.has(decl)) {
                 return [];
@@ -258,7 +269,7 @@ export class Resolver {
                 return found;
             }
             if (decl.bases && decl.kind !== "enum" && decl.kind !== "bitflags") {
-                const inherited = decl.bases.flatMap(base => choices(this.readType(decl.file, base))
+                const inherited = decl.bases.flatMap(base => choices(this.readType(decl.file, base, owner))
                     .flatMap(parent => this.members(parent, name, seen)));
                 if (inherited.length) {
                     return inherited;
@@ -271,10 +282,9 @@ export class Resolver {
         let group = decl?.kind ?? owner.name;
         if (decl?.kind === "type") {
             group = "string";
-        } else if (["RecordView", "MutableRecordView", "FieldView", "MutableFieldView"].includes(owner.name)) {
-            group = owner.name;
         }
-        const intrinsic = owner.name && this.builtin.member(group, name);
+        const extension = decl && this.project.inStdlib(decl.file) && this.builtin.get(owner.name + "." + name);
+        const intrinsic = extension || (owner.name && this.builtin.member(group, name));
         return intrinsic ? [intrinsic] : [];
     }
 
@@ -414,31 +424,20 @@ export class Resolver {
                 position++;
             }
         }
-        if (receiver.name === "Result") {
-            return file.text(variant) === "Err" ? this.errorType(receiver, file) : unwrap(receiver);
-        }
         const types: Type[] = [];
         for (const target of this.resolveAll(file, variant)) {
-            if (target instanceof Intrinsic || target instanceof Source) {
+            if (target instanceof Source) {
                 continue;
             }
-            const spec = target.payload?.[position];
+            const decl = target instanceof Intrinsic ? target.definition : target;
+            const spec = decl.payload?.[position];
             if (spec !== undefined) {
-                types.push(this.readType(target.file, spec, receiver));
+                const context = target instanceof Intrinsic && decl.owner ?
+                    this.receiverContext(decl.owner, receiver) : receiver;
+                types.push(this.readType(decl.file, spec, context));
             }
         }
         return combine(types);
-    }
-
-    private errorType(result: Type, file: Source): Type {
-        if (result.alternatives) {
-            return combine(result.alternatives.map(t => this.errorType(t, file)));
-        }
-        if (result.args?.[1]) {
-            return result.args[1];
-        }
-        const common = this.project.imported(file, ["std", "errors"]).flatMap(f => f.globals.get("CommonError") ?? []);
-        return combine(common.map(t => declared(t)));
     }
 
     private typeArgs(file: Source, open: number, context?: Type): Type[] {
@@ -454,12 +453,24 @@ export class Resolver {
         return args;
     }
 
+    // Keep the name itself navigable. Resolve members and element types
+    // against the underlying declaration, including aliases in the SDK.
+    private alias(decl: Binding): Type {
+        let result = this.aliases.get(decl);
+        if (!result) {
+            this.aliases.set(decl, unknown);
+            result = this.readType(decl.file, decl.alias!);
+            this.aliases.set(decl, result);
+        }
+        return result;
+    }
+
     private readType(file: Source, i: number, context?: Type): Type {
         if (context?.alternatives) {
             return combine(context.alternatives.map(t => this.readType(file, i, t)));
         }
         i = file.unqualified(i);
-        if (file.text(i + 1) === ".") {
+        while (file.text(i + 1) === ".") {
             i += 2;
         }
         const targets = this.resolveAll(file, i);
@@ -471,11 +482,29 @@ export class Resolver {
         }
         if (targets.length) {
             result = combine(targets.map(target => {
-                if (target instanceof Intrinsic || target instanceof Source) {
+                if (target instanceof Source) {
                     return result;
                 }
-                const index = context?.decl?.generics?.indexOf(target) ?? -1;
-                return context?.args?.[index] ?? declared(target, result.args);
+                const decl = target instanceof Intrinsic ? target.definition : target;
+                if (decl.alias !== undefined) {
+                    return this.alias(decl);
+                }
+                if (target instanceof Intrinsic) {
+                    return declared(decl, result.args);
+                }
+                if (target.kind === "typeParameter") {
+                    for (let scope = context; scope; scope = scope.outer) {
+                        const index = scope.decl?.generics?.indexOf(target) ?? -1;
+                        if (index >= 0) {
+                            const arg = scope.args?.[index];
+                            if (!arg && target.type !== undefined) {
+                                return this.readType(target.file, target.type);
+                            }
+                            return arg ?? declared(target);
+                        }
+                    }
+                }
+                return declared(target, result.args);
             }));
         }
         while (file.text(j) === "[" || file.text(j) === "?") {
@@ -579,9 +608,9 @@ export class Resolver {
         }
         if (word === "]") {
             const owner = this.at(file, file.tokens[i].pair - 1);
-            const getters = owner.decl?.members?.get("get");
-            if (getters?.length) {
-                return combine(getters.map(get => get.type ? this.readType(get.file, get.type, owner) : unknown));
+            const indexer = owner.decl?.indexer;
+            if (indexer?.type !== undefined) {
+                return this.readType(indexer.file, indexer.type, owner);
             }
             return file.text(i + 1) === "{" ? type("array", owner) : type("Result", element(owner));
         }
@@ -624,89 +653,91 @@ export class Resolver {
         if (target instanceof Source) {
             return unknown;
         }
-        if (target instanceof Intrinsic) {
-            if (target.kind === "type" || target.kind === "namespace") {
-                return type(name);
-            }
-            if (open && ["move", "checked", "unchecked"].includes(name)) {
-                const value = this.expression(file, open + 1);
-                return name === "checked" ? type("Result", value) : value;
-            }
-            if (open && owner.name === "Thread" && name === "start") {
-                return type("Result", type("Thread", this.expression(file, open + 1)));
-            }
-            if (open && name === "fields" && (owner.name === "MutableRecordView" || owner.name === "RecordView")) {
-                const view = owner.name === "MutableRecordView" ? "MutableFieldView" : "FieldView";
-                return type("array", this.metadata(file, view, owner.args?.[0] ?? unknown));
-            }
-            if (open && file.text(i + 1) === "<" && ["load", "borrow", "attribute", "read_le", "get"].includes(name)) {
-                const item = this.readType(file, i + 2);
-                return name === "read_le" ? type("Result", item) : item;
-            }
-            if (open && (name === "lend" || name === "lend_mut")) {
-                let arg = open + 1;
-                while (arg < file.end(open) && file.text(arg) !== ",") {
-                    arg = file.after(arg);
-                }
-                return this.expression(file, arg + 1);
-            }
-            return combine(choices(owner).map(t => this.intrinsicType(file, name, t)));
+        const decl = target instanceof Intrinsic ? target.definition : target;
+        if (decl.alias !== undefined) {
+            return this.alias(decl);
         }
-        if (records.has(target.kind)) {
-            return declared(target);
-        }
-        if (open && this.project.imported(file, ["std", "attributes"]).includes(target.file) && file.text(i + 1) === "<") {
-            const marker = this.readType(file, i + 2);
-            switch (target.file.text(target.index)) {
-                case "functions":
-                case "methods":
-                case "records":
-                    return type("array", type("entry", marker));
-                case "view":
-                    return this.metadata(file, "RecordView", marker);
-                case "view_mut":
-                    return this.metadata(file, "MutableRecordView", marker);
-                case "project":
-                    return type("Result", this.metadata(file, "RecordView", marker));
-                case "project_mut":
-                    return type("Result", this.metadata(file, "MutableRecordView", marker));
-                case "create":
-                    return type("Result", marker);
+        if (name === "base") {
+            const parent = file.enclosing(i, records)?.bases?.[0];
+            if (parent !== undefined) {
+                return this.readType(file, parent);
             }
         }
-        if (target.kind === "enumMember") {
-            return owner.name ? owner : declared(target.owner!);
+        if (target instanceof Intrinsic && target.kind === "namespace") {
+            return type(name);
         }
-        if (target.pattern !== undefined) {
-            return this.payload(target.file, target.pattern, target.index);
+        if (records.has(decl.kind)) {
+            return declared(decl);
         }
-        if (target.type !== undefined) {
+        if (decl.kind === "enumMember") {
+            return owner.name ? owner : declared(decl.owner!);
+        }
+        if (decl.pattern !== undefined) {
+            return this.payload(decl.file, decl.pattern, decl.index);
+        }
+        if (decl.type !== undefined) {
             let context = owner;
-            if (owner.alternatives && target.owner) {
-                const matches = owner.alternatives.filter(t => t.decl === target.owner);
-                if (matches.length) {
-                    context = combine(matches);
+            if (decl.owner) {
+                const group = decl.owner;
+                const receivers = choices(owner);
+                if (target instanceof Intrinsic) {
+                    context = combine(receivers.map(t => this.receiverContext(group, t)));
+                } else if (group.generics) {
+                    const matches = receivers.flatMap(t => this.baseContexts(t, group, new Set()));
+                    if (matches.length) {
+                        context = combine(matches);
+                    }
                 }
             }
-            if (open && target.generics) {
-                const args = file.text(i + 1) === "<" ? this.typeArgs(file, i + 1) : this.inferArguments(file, open, target);
-                context = declared(target, args);
+            if (open && decl.generics) {
+                const args = file.text(i + 1) === "<" ? this.typeArgs(file, i + 1) : this.inferArguments(file, open, decl);
+                context = { ...declared(decl, args), outer: context };
             }
-            return this.readType(target.file, target.type, context);
+            const result = this.readType(decl.file, decl.type, context);
+            // An uncalled function argument (such as a worker) carries
+            // its declared output as the callable's type argument.
+            return !open && functions.has(decl.kind) ? type("func", result) : result;
         }
-        if (target.initializer !== undefined) {
-            const value = this.expression(target.file, target.initializer);
-            if (!target.iteration) {
+        if (decl.initializer !== undefined) {
+            const value = this.expression(decl.file, decl.initializer);
+            if (!decl.iteration) {
                 return value;
             }
-            return this.iteration(value, target.iteration === "key");
+            return this.iteration(value, decl.iteration === "key");
         }
         return unknown;
     }
 
-    private metadata(file: Source, name: string, ...args: Type[]): Type {
-        const decls = this.project.imported(file, ["std", "attributes"]).flatMap(m => this.project.exported(m, name));
-        return decls.length ? combine(decls.map(t => declared(t, args))) : type(name, ...args);
+    private baseContexts(receiver: Type, owner: Binding, seen: Set<Binding>): Type[] {
+        const decl = receiver.decl;
+        if (decl === owner) {
+            return [receiver];
+        }
+        if (!decl?.bases || seen.has(decl)) {
+            return [];
+        }
+        seen.add(decl);
+        return decl.bases.flatMap(base => choices(this.readType(decl.file, base, receiver))
+            .flatMap(t => this.baseContexts(t, owner, seen)));
+    }
+
+    // Private SDK groups share a declaration across several concrete
+    // receivers. Only the type arguments vary. Calls, fields and result
+    // types are all read from the same declarations used for hover.
+    private receiverContext(group: Binding, receiver: Type): Type {
+        switch (group.file.text(group.index)) {
+            case "integer":
+            case "bitflags":
+                return declared(group, [receiver]);
+            case "float":
+                return declared(group, [receiver, type(receiver.name === "float32" ? "uint32" : "uint64")]);
+            case "sequence":
+                return declared(group, [element(receiver)]);
+            case "handle":
+                return declared(group, [element(receiver), receiver]);
+            default:
+                return declared(group, receiver.args);
+        }
     }
 
     private iteration(value: Type, key: boolean): Type {
@@ -718,7 +749,7 @@ export class Resolver {
             }
         }
         if (key) {
-            return value.name === "FrozenMap" ? value.args?.[0] ?? unknown : type("int64");
+            return type("int64");
         }
         return /^u?int\d+$/.test(value.name) ? value : element(value);
     }
@@ -748,111 +779,6 @@ export class Resolver {
             for (let i = 0; i < Math.min(spec.args.length, value.args.length); i++) {
                 this.inferType(fn, spec.args[i], value.args[i], args);
             }
-        }
-    }
-
-    private intrinsicType(file: Source, name: string, owner: Type): Type {
-        switch (name) {
-            case "attribute":
-            case "value":
-            case "join":
-            case "return_err":
-                return owner.args?.[0] ?? unknown;
-            case "record":
-                return this.metadata(file, "RecordType");
-            case "size":
-            case "address":
-            case "data":
-            case "callback":
-                return type("uint64");
-            case "table":
-            case "match_mask":
-            case "high_mask":
-                return type("uint32");
-            case "index_byte":
-            case "index_of":
-                return type("int64");
-            case "lines":
-            case "split":
-            case "fields":
-                return type("array", type("string"));
-            case "weak":
-                return type("Weak", element(owner));
-            case "read":
-                return type("ReadAccess", element(owner));
-            case "write":
-                return owner.name === "ReprWriter" ? type("Result") : type("WriteAccess", element(owner));
-            case "error":
-                return this.errorType(owner, file);
-            case "get":
-                return element(owner);
-            case "take":
-            case "pop":
-                return type("Result", element(owner));
-            case "box":
-                return type("Result", type("Error"));
-            case "append":
-            case "append_reserved":
-            case "extend":
-            case "reserve":
-            case "resize":
-            case "truncate":
-            case "insert":
-            case "set":
-            case "assert":
-            case "mkdir":
-            case "rename":
-            case "make_executable":
-            case "write_text":
-            case "read_into":
-            case "sleep_ns":
-            case "remove":
-            case "write_le":
-            case "append_le":
-                return type("Result");
-            case "list_dirs":
-            case "list_files":
-                return type("Result", type("List", type("string")));
-            case "view":
-            case "view_mut":
-            case "bytes":
-                return type("array", element(owner));
-            case "text":
-            case "trim_space":
-                return type("string");
-            case "take_string":
-            case "sha256":
-            case "blake3":
-            case "absolute":
-            case "program_path":
-            case "env":
-            case "temp_file":
-            case "temp_file_in":
-            case "read_text":
-            case "arg":
-                return type("Result", type("string"));
-            case "len":
-            case "arg_count":
-            case "heap_requests":
-            case "heap_bytes":
-            case "unix_ns":
-            case "monotonic_ns":
-            case "capacity":
-            case "used":
-                return type("int64");
-            case "try_add":
-            case "try_sub":
-            case "try_mul":
-            case "try_div":
-            case "try_mod":
-            case "try_from":
-            case "parse":
-            case "slice":
-            case "clone":
-            case "adopt":
-                return type("Result", owner);
-            default:
-                return owner;
         }
     }
 
