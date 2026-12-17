@@ -7,7 +7,7 @@ export const records = new Set(["struct", "class", "interface", "enum", "bitflag
 export const keywords = new Set([
     ...records, "var", "const", "static", "func", "from", "import", "export", "as", "is",
     "if", "else", "for", "while", "in", "switch", "case", "default", "return", "return_err",
-    "defer", "unsafe", "break", "continue", "true", "false", "null", "_",
+    "defer", "scoped", "pending", "unsafe", "break", "continue", "true", "false", "null", "_",
 ]);
 
 export interface Site {

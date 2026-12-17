@@ -124,7 +124,7 @@
         },
         {
             "name": "keyword.control.atl",
-            "match": "(?<!\\.)\\b(?:return_err|return|if|else|for|while|break|continue|defer|unsafe|switch|case|default|in|is)\\b|=>"
+            "match": "(?<!\\.)\\b(?:return_err|return|if|else|for|while|break|continue|defer|scoped|pending|unsafe|switch|case|default|in|is)\\b|=>"
         },
         {
             "name": "storage.type.atl",
