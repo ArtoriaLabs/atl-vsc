@@ -733,8 +733,6 @@ export class Resolver {
                 return declared(group, [receiver, type(receiver.name === "float32" ? "uint32" : "uint64")]);
             case "sequence":
                 return declared(group, [element(receiver)]);
-            case "handle":
-                return declared(group, [element(receiver), receiver]);
             default:
                 return declared(group, receiver.args);
         }

@@ -58,8 +58,6 @@ export class Builtins {
             group = "float";
         } else if (["List", "string", "array"].includes(type)) {
             group = "sequence";
-        } else if (["Shared", "Tracked", "Weak", "ReadAccess", "WriteAccess"].includes(type)) {
-            group = "handle";
         }
         return this.get(type + "." + name) ?? this.get(group + "." + name) ?? this.get("object." + name);
     }
