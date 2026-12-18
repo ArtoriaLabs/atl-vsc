@@ -330,10 +330,7 @@ export class Resolver {
             for (let p = file.parent(i); p >= 0; p = file.parent(p)) {
                 if (file.text(p) === "{" && file.text(p - 2) === "is" && this.resolveAll(file, p - 3).includes(owner.decl)) {
                     const test = file.text(p - 1);
-                    if (test === "shared") {
-                        return type("Shared");
-                    }
-                    if (test !== "owned" && test !== "plain") {
+                    if (test !== "owned" && test !== "plain" && test !== "immutable") {
                         return this.readType(file, p - 1);
                     }
                 }
