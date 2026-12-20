@@ -214,10 +214,23 @@ export class Project {
             await this.load(join(this.stdlib, "builtin.atl"));
         }
         const paths = new Set<string>();
-        for (const parts of new Set(file.paths.values())) {
-            for (const path of this.targets(file, parts)) {
+        const include = (source: Source, parts: string[]) => {
+            for (const path of this.targets(source, parts)) {
                 if (!this.file(path) && (!path.endsWith(".atl") || !this.file(directoryEntry(path)))) {
                     paths.add(path);
+                }
+            }
+        };
+        for (const parts of new Set(file.paths.values())) {
+            include(file, parts);
+        }
+        // The SDK exports globally visible types from their source modules.
+        // Imports used only by editor signatures stay local to builtin.atl.
+        const builtin = this.builtinSource();
+        if (builtin && builtin !== file) {
+            for (const entry of builtin.imported.values()) {
+                if (entry.exported) {
+                    include(builtin, entry.path);
                 }
             }
         }

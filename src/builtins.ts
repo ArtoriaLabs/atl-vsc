@@ -3,6 +3,10 @@
 
 import { type Binding, Source } from "./source";
 
+export function isInteger(name: string): boolean {
+    return /^(?:u?int\d+|[iu]size|byte)$/.test(name);
+}
+
 export class Intrinsic {
     readonly name: string;
 
@@ -52,14 +56,15 @@ export class Builtins {
 
     member(type: string, name: string): Intrinsic | undefined {
         let group = type;
-        if (/^u?int\d+$/.test(type)) {
+        if (isInteger(type)) {
             group = "integer";
         } else if (/^float\d+$/.test(type)) {
             group = "float";
         } else if (["List", "string", "array"].includes(type)) {
             group = "sequence";
         }
-        return this.get(type + "." + name) ?? this.get(group + "." + name) ?? this.get("object." + name);
+        const direct = this.get(type + "." + name) ?? (type === "string" ? this.get("text." + name) : undefined);
+        return direct ?? this.get(group + "." + name) ?? this.get("object." + name);
     }
 }
 

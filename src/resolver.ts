@@ -1,10 +1,10 @@
 // Artoria (ATL) - Copyright (c) 2026 ArtoriaLabs
 // SPDX-License-Identifier: MIT
 
-import { builtins, Intrinsic } from "./builtins";
+import { builtins, Intrinsic, isInteger } from "./builtins";
 import { identifier } from "./lexer";
 import { Project } from "./project";
-import { type Binding, keywords, records, type Site, Source } from "./source";
+import { type Binding, iterationAttributes, keywords, records, type Site, Source } from "./source";
 
 export type Target = Source | Binding | Intrinsic;
 
@@ -67,6 +67,7 @@ function memberAccess(file: Source, i: number): boolean {
 // changes in any file along an import, inheritance or return-type chain.
 export class Resolver {
     private readonly builtin;
+    private readonly library = new Map<string, Binding[]>();
     private readonly targets = new Map<Source, Map<number, Target[]>>();
     private readonly types = new Map<Source, Map<number, Type>>();
     private readonly macros = new Map<string, Binding[]>();
@@ -76,7 +77,15 @@ export class Resolver {
     private depth = 0;
 
     constructor(readonly project: Project, private readonly navigation = true) {
-        this.builtin = builtins(project.builtinSource());
+        const sdk = project.builtinSource();
+        this.builtin = builtins(sdk);
+        if (sdk) {
+            for (const [name, entries] of sdk.imports) {
+                if (entries.some(entry => entry.exported)) {
+                    this.library.set(name, project.exported(sdk, name));
+                }
+            }
+        }
         for (const file of project.files.values()) {
             for (const [name, macros] of file.globalMacros) {
                 const group = this.macros.get(name) ?? [];
@@ -136,9 +145,6 @@ export class Resolver {
             }
             return choices(this.receiver(file, i)).flatMap(owner => this.members(owner, word));
         }
-        if (file.text(i - 1) === "is" && this.builtin.get("is." + word)) {
-            return this.builtin.get("is." + word);
-        }
         if (file.text(i - 1) === "@") {
             const attr = this.builtin.get("@" + word);
             if (attr) {
@@ -181,10 +187,10 @@ export class Resolver {
                 return option;
             }
             const next = file.unqualified(file.after(open));
-            if (attr === "iter") {
+            if (iterationAttributes.has(attr)) {
                 return file.globals.get(file.text(next + 1))?.flatMap(t => t.members?.get(word) ?? []);
             }
-            if (["depends", "retains", "allocator"].includes(attr)) {
+            if (["depends", "retains", "releases", "allocator"].includes(attr)) {
                 const fn = file.declarations.get(next + 1);
                 const param = fn?.parameters?.find(p => p.file.text(p.index) === word);
                 if (param) {
@@ -225,7 +231,7 @@ export class Resolver {
         if (file.directives.has(i - 1) && file.sameLine(i - 1, i)) {
             return this.builtin.get("#" + word) ?? this.globalMacro(file, word);
         }
-        return this.builtin.get(word) ?? this.globalMacro(file, word);
+        return this.builtin.get(word) ?? this.library.get(word) ?? this.globalMacro(file, word);
     }
 
     private globalMacro(file: Source, word: string): Binding[] {
@@ -251,7 +257,8 @@ export class Resolver {
     }
 
     private members(owner: Type, name: string, seen = new Set<Binding>()): Target[] {
-        const decl = owner.decl;
+        const sdk = this.library.get(owner.name);
+        const decl = owner.decl ?? sdk?.[0];
         if (decl && this.builtin.declarations.has(decl)) {
             const builtin = this.builtin.member(owner.name, name);
             return builtin ? [builtin] : [];
@@ -279,7 +286,7 @@ export class Resolver {
                 return [decl];
             }
         }
-        let group = decl?.kind ?? owner.name;
+        let group = decl && !sdk?.includes(decl) ? decl.kind : owner.name;
         if (decl?.kind === "type") {
             group = "string";
         }
@@ -317,7 +324,8 @@ export class Resolver {
         if (["case", "{", "(", ",", "=>", "return", ":"].includes(file.text(left))) {
             return this.contextualType(file, i);
         }
-        const owner = this.at(file, left);
+        const receiver = this.at(file, left);
+        const owner = file.text(i - 1) === "?." ? unwrap(receiver) : receiver;
         if (owner.alternatives) {
             return combine(owner.alternatives.map(value => this.specialize(file, i, value)));
         }
@@ -329,9 +337,9 @@ export class Resolver {
             // Specialization tests narrow the parameter for this branch only.
             for (let p = file.parent(i); p >= 0; p = file.parent(p)) {
                 if (file.text(p) === "{" && file.text(p - 2) === "is" && this.resolveAll(file, p - 3).includes(owner.decl)) {
-                    const test = file.text(p - 1);
-                    if (test !== "owned" && test !== "plain" && test !== "immutable") {
-                        return this.readType(file, p - 1);
+                    const test = this.readType(file, p - 1);
+                    if (test.decl?.kind !== "interface" || test.decl.members?.size) {
+                        return test;
                     }
                 }
             }
@@ -619,7 +627,8 @@ export class Resolver {
         if (word === ")") {
             const open = file.tokens[i].pair;
             const fn = this.beforeArguments(file, open);
-            if (!identifier(file.text(fn)) || keywords.has(file.text(fn)) && !memberAccess(file, fn)) {
+            if (!file.sameLine(open - 1, open) || !identifier(file.text(fn)) ||
+                keywords.has(file.text(fn)) && !memberAccess(file, fn)) {
                 return this.expression(file, open + 1);
             }
             return this.namedType(file, fn, open);
@@ -736,6 +745,13 @@ export class Resolver {
     }
 
     private iteration(value: Type, key: boolean): Type {
+        const factory = value.decl?.cursor;
+        if (!key && factory) {
+            const method = value.decl?.members?.get(factory)?.[0];
+            if (method?.type !== undefined) {
+                value = this.readType(method.file, method.type, value);
+            }
+        }
         const methods = value.decl?.iterators;
         if (methods && (!key || methods.length > 1)) {
             const views = value.decl?.members?.get(methods[key ? 0 : methods.length - 1]);
@@ -744,9 +760,16 @@ export class Resolver {
             }
         }
         if (key) {
-            return type("int64");
+            return type("usize");
         }
-        return /^u?int\d+$/.test(value.name) ? value : element(value);
+        const next = value.decl?.members?.get("next")?.[0];
+        if (next?.type !== undefined) {
+            const step = this.readType(next.file, next.type, value);
+            if (step.name === "Step") {
+                return element(step);
+            }
+        }
+        return isInteger(value.name) ? value : element(value);
     }
 
     private inferArguments(file: Source, open: number, fn: Binding): Type[] {

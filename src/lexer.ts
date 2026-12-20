@@ -93,7 +93,7 @@ function hasTypeArguments(source: string, offset: number): boolean {
             if (--depth === 0) {
                 return true;
             }
-        } else if (!/[\w\s.,@[\]?()=]/.test(ch)) {
+        } else if (!/[\w\s.,@[\]?()=&|]/.test(ch)) {
             break;
         }
     }

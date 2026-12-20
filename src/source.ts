@@ -4,6 +4,7 @@
 import { identifier, scan, type Token } from "./lexer";
 
 export const records = new Set(["struct", "class", "interface", "enum", "bitflags", "oneof", "type"]);
+export const iterationAttributes = new Set(["iter_view", "iter_sparse_view", "iter_map", "iter_sparse_map", "iter_cursor"]);
 export const keywords = new Set([
     ...records, "var", "const", "static", "func", "from", "import", "export", "as", "is",
     "if", "else", "for", "while", "in", "switch", "case", "default", "return", "return_err",
@@ -27,6 +28,7 @@ export interface Binding extends Site {
     initializer?: number;
     iteration?: "key" | "value";
     iterators?: string[];
+    cursor?: string;
     indexer?: Binding;
     pattern?: number;
     members?: Map<string, Binding[]>;
@@ -199,6 +201,8 @@ export class Source {
                     const operator = this.attributeArgument(i, "operator");
                     if (operator !== undefined && this.text(operator) === "index") {
                         record.indexer = fn;
+                    } else if (operator !== undefined && this.text(operator) === "view") {
+                        record.iterators ??= [this.text(fn.index)];
                     }
                 }
                 i = this.signature(i + 2, fn);
@@ -315,7 +319,13 @@ export class Source {
             const param = this.bind(j, "typeParameter", j, end);
             param.genericOwner = decl;
             decl.generics.push(param);
-            if (this.text(++j) === "=") {
+            // Bounds may contain nested generic arguments, unions and
+            // intersections. Only a top-level comma begins another slot.
+            j++;
+            while (j < end && this.text(j) !== "," && this.text(j) !== "=") {
+                j = this.after(j);
+            }
+            if (this.text(j) === "=") {
                 param.type = j + 1;
                 j = this.typeEnd(j + 1);
             }
@@ -363,12 +373,20 @@ export class Source {
     private record(i: number, owner?: Binding): number {
         const decl = this.bind(i + 1, this.text(i), 0, this.tokens.length, owner);
         decl.members = new Map();
-        const iter = this.attributeArgument(i, "iter");
-        if (iter !== undefined) {
-            decl.iterators = [this.text(iter)];
-            if (this.text(iter + 1) === ",") {
-                decl.iterators.push(this.text(iter + 2));
+        for (const attr of iterationAttributes) {
+            const first = this.attributeArgument(i, attr);
+            if (first === undefined) {
+                continue;
             }
+            if (attr === "iter_cursor") {
+                decl.cursor = this.text(first);
+            } else {
+                decl.iterators = [this.text(first)];
+                if (attr === "iter_map" || attr === "iter_sparse_map") {
+                    decl.iterators.push(this.text(first + 2));
+                }
+            }
+            break;
         }
         i = this.typeParameters(i + 2, decl);
         if (decl.kind === "type") {
@@ -534,25 +552,60 @@ export class Source {
     }
 
     private condition(i: number): void {
-        const first = this.unqualified(i + 1);
-        const last = this.text(first + 1) === "," ? first + 2 : first;
-        const op = this.text(last + 1);
+        let start = i + 1;
+        let first = this.unqualified(start);
+        let last = first;
+        let next = first + 1;
+        if (this.text(i) === "for") {
+            // A shared mode precedes the entire pair. Individual modes
+            // are inside the parentheses around a single binding.
+            const attr = this.attributes.get(start);
+            if (attr !== undefined && this.text(attr + 1) === "(") {
+                start = attr + 1;
+                first = start + 1;
+                last = first + 2;
+                next = this.after(start);
+            } else {
+                if (this.text(start) === "(") {
+                    first = last = this.unqualified(start + 1);
+                    next = this.after(start);
+                }
+                if (this.text(next) === ",") {
+                    const second = next + 1;
+                    last = this.text(second) === "(" ? this.unqualified(second + 1) : second;
+                    next = this.after(second);
+                }
+            }
+        }
+        const op = this.text(next);
         if (op !== "in" && op !== ":=") {
             return;
         }
-        const open = this.blockAfter(last + 2);
+        const value = next + 1;
+        const open = this.blockAfter(value);
         if (open < 0) {
             return;
         }
-        if (first !== last) {
-            const key = this.bind(first, "variable", open, this.end(open));
-            key.initializer = last + 2;
-            key.iteration = "key";
-        }
         const item = this.bind(last, "variable", open, this.end(open));
-        item.initializer = last + 2;
+        item.initializer = value;
         if (op === "in") {
             item.iteration = "value";
+        }
+        if (first !== last) {
+            const key = this.bind(first, "variable", open, this.end(open));
+            if (["zip_shortest", "zip_equal"].includes(this.text(value)) && this.text(value + 1) === "(") {
+                key.iteration = "value";
+                key.initializer = value + 2;
+                for (let token = value + 2; token < this.end(value + 1); token = this.after(token)) {
+                    if (this.text(token) === ",") {
+                        item.initializer = token + 1;
+                        break;
+                    }
+                }
+            } else {
+                key.initializer = value;
+                key.iteration = "key";
+            }
         }
     }
 
