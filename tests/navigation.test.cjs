@@ -28,6 +28,8 @@ function definition(resolver, file, word, occurrence = 0) {
 
 test("expression bodies scope parameters and keep implementation out of hover", async () => {
     const { project, file } = await open(`
+from std.generics import Any
+
 struct Point {
     var x int32
     func matches(value int32) bool =>
@@ -126,6 +128,29 @@ func paint(src Pixels, @borrow_mut dst List<Pixel>, colors byte[]) Result {
     assert.equal(definition(resolver, file, "color", 1), field);
     assert.equal(definition(resolver, file, "color", 2), field);
     assert.equal(definition(resolver, file, "value", 1), definition(resolver, file, "value"));
+});
+
+test("borrowed SDK cursors expose the source methods and ordinal bindings", async () => {
+    const { project, file } = await open(`
+func show(text string) {
+    for index, line in text.lines() {
+        println(index, line.trim_space())
+    }
+    for field in text.fields() {
+        println(field.trim_space())
+    }
+    for part in text.split(",") {
+        println(part.trim_space())
+    }
+}
+`);
+    const resolver = new Resolver(project);
+    const string = definition(resolver, file, "string");
+    for (const [i, method] of ["lines", "fields", "split"].entries()) {
+        assert.equal(definition(resolver, file, method).owner, string);
+        assert.equal(definition(resolver, file, "trim_space", i).owner, string);
+    }
+    assert.equal(definition(resolver, file, "index", 1), definition(resolver, file, "index"));
 });
 
 test("float methods and associated types resolve through the declared SDK interface", async () => {
