@@ -26,6 +26,31 @@ function definition(resolver, file, word, occurrence = 0) {
     return target instanceof Intrinsic ? target.definition : target;
 }
 
+test("expression bodies scope parameters and keep implementation out of hover", async () => {
+    const { project, file } = await open(`
+struct Point {
+    var x int32
+    func matches(value int32) bool =>
+        this.x == value &&
+        value >= 0
+    func label(value int32) string => switch value {
+        0 => "zero",
+        _ => "other",
+    }
+}
+func identity<T Any>(value T) T => value
+func separate(value byte) byte => value
+`);
+    const resolver = new Resolver(project);
+    const matches = definition(resolver, file, "matches");
+    assert.equal(describe(matches).signature, "func matches(value int32) bool");
+    assert.equal(definition(resolver, file, "x", 1), definition(resolver, file, "x"));
+    for (const [use, param] of [[1, 0], [2, 0], [4, 3], [6, 5], [8, 7]]) {
+        assert.equal(definition(resolver, file, "value", use), definition(resolver, file, "value", param));
+    }
+    assert.equal(definition(resolver, file, "T", 2), definition(resolver, file, "T"));
+});
+
 test("primitive, alias and source definitions follow the active SDK snapshots", async () => {
     const { project, file } = await open(`
 func collect(text string, value byte, offset int32) Result<@owned bytes> {

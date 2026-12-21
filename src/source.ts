@@ -5,6 +5,7 @@ import { identifier, scan, type Token } from "./lexer";
 
 export const records = new Set(["struct", "class", "interface", "enum", "bitflags", "oneof", "type"]);
 export const iterationAttributes = new Set(["iter_view", "iter_sparse_view", "iter_map", "iter_sparse_map", "iter_cursor"]);
+const continued = new Set([".", "?.", "??", "&&", "||", ":", "+", "-", "*", "/", "%", "&", "|", "^", "=", "!", "<", ">", "as", "is"]);
 export const keywords = new Set([
     ...records, "var", "const", "static", "func", "from", "import", "export", "as", "is",
     "if", "else", "for", "while", "in", "switch", "case", "default", "return", "return_err",
@@ -78,6 +79,7 @@ export class Source {
     readonly directives = new Set<number>();
     readonly globalMacros = new Map<string, Binding[]>();
     readonly bodies = new Map<number, Binding>();
+    private readonly expressionEnds = new Map<number, number>();
     readonly switches = new Map<number, number>();
     readonly arms = new Map<number, number>();
     readonly platforms = new Set<number>();
@@ -108,7 +110,7 @@ export class Source {
     }
 
     end(i: number): number {
-        const close = this.tokens[i]?.pair;
+        const close = this.expressionEnds.get(i) ?? this.tokens[i]?.pair;
         return close > i ? close : this.tokens.length;
     }
 
@@ -380,10 +382,30 @@ export class Source {
         return this.after(i);
     }
 
+    // Give an expression body the same lexical scope as a block. Move
+    // only its top-level tokens, preserving nested calls and switch arms.
+    private expressionBody(arrow: number): void {
+        const limit = this.end(this.parent(arrow));
+        let i = arrow + 1;
+        while (i < limit && this.text(i) !== ";") {
+            if (i > arrow + 1 && !this.sameLine(i - 1, i) && this.text(i) !== "." &&
+                (this.tokens[i - 1].pair >= 0 || !continued.has(this.text(i - 1)))) {
+                break;
+            }
+            this.tokens[i].parent = arrow;
+            const next = this.after(i);
+            if (next > i + 1) {
+                this.tokens[next - 1].parent = arrow;
+            }
+            i = next;
+        }
+        this.expressionEnds.set(arrow, i);
+    }
+
     private body(i: number, decl: Binding): number {
         decl.headerStart = decl.index - 1;
         decl.headerEnd = i;
-        const hasBody = this.text(i) === "{";
+        const hasBody = this.text(i) === "{" || this.expressionEnds.has(i);
         const end = hasBody ? this.end(i) : i;
         for (const param of decl.generics ?? []) {
             param.end = end;
@@ -489,8 +511,11 @@ export class Source {
             decl.type = i;
             i = this.typeEnd(i);
         }
+        if (this.text(i) === "=>") {
+            this.expressionBody(i);
+        }
         const last = this.body(i, decl);
-        const end = this.text(i) === "{" ? this.end(i) : i;
+        const end = this.bodies.has(i) ? this.end(i) : i;
         // All clauses apply throughout the signature and body. Attach the
         // interval to the parameter, keeping the receiver's own bound intact.
         for (const first of guards) {
