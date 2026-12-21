@@ -224,14 +224,12 @@ export class Project {
         for (const parts of new Set(file.paths.values())) {
             include(file, parts);
         }
-        // The SDK exports globally visible types from their source modules.
-        // Imports used only by editor signatures stay local to builtin.atl.
+        // Follow the SDK's signature dependencies too. Only exported
+        // names enter the global scope in the resolver.
         const builtin = this.builtinSource();
         if (builtin && builtin !== file) {
-            for (const entry of builtin.imported.values()) {
-                if (entry.exported) {
-                    include(builtin, entry.path);
-                }
+            for (const parts of new Set(builtin.paths.values())) {
+                include(builtin, parts);
             }
         }
         await Promise.all([...paths].map(async path => {

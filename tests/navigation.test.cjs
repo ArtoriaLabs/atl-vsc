@@ -153,6 +153,34 @@ func show(text string) {
     assert.equal(definition(resolver, file, "index", 1), definition(resolver, file, "index"));
 });
 
+test("integer methods share their declared contract and preserve Self", async () => {
+    const { project, file } = await open(`
+from std.generics import Integer, SignedInteger, UnsignedInteger
+
+@pure
+func scale<T SignedInteger>(x, y T) Result<T> => x.wrap_mul(y).try_add(x)
+@pure
+func add<T UnsignedInteger>(x, y T) Result<T> => x.try_add(y)
+@pure
+func apply(a, b byte) Result<byte> => a.wrap_mul(b).try_add(a)
+@pure
+func bits(x uint32) uint32 => x.wrap_mul(x).leading_zeros()
+`);
+    for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
+        const contract = definition(resolver, file, "Integer");
+        for (const name of ["wrap_mul", "try_add"]) {
+            const method = definition(resolver, file, name);
+            assert.ok(method.owner === contract);
+            assert.ok(describe(method).documentation);
+            assert.ok(resolver.resolve(method.file, method.parameters[0].type) === contract);
+            for (const occurrence of [1, 2]) {
+                assert.ok(definition(resolver, file, name, occurrence) === method);
+            }
+        }
+        assert.ok(definition(resolver, file, "leading_zeros").file === project.builtinSource());
+    }
+});
+
 test("float methods and associated types resolve through the declared SDK interface", async () => {
     const { project, file } = await open(`
 from std.generics import Float
@@ -179,7 +207,8 @@ func read(value float32) float32.Bits {
         assert.equal(describe(associated).signature, "type Bits UnsignedInteger");
         assert.equal(definition(resolver, file, "from_bits").owner, contract);
         assert.equal(definition(resolver, file, "bits").owner, contract);
-        assert.equal(definition(resolver, contract.file, "Self"), contract);
+        const factory = definition(resolver, file, "from_bits");
+        assert.ok(resolver.resolve(factory.file, factory.type) === contract);
         assert.equal(definition(resolver, file, "Bits", 2).owner, narrow);
         assert.equal(definition(resolver, file, "bits", 1).owner, narrow);
     }

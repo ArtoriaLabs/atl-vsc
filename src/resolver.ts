@@ -67,6 +67,7 @@ function memberAccess(file: Source, i: number): boolean {
 // changes in any file along an import, inheritance or return-type chain.
 export class Resolver {
     private readonly builtin;
+    private readonly integerBound?: Binding;
     private readonly library = new Map<string, Binding[]>();
     private readonly targets = new Map<Source, Map<number, Target[]>>();
     private readonly types = new Map<Source, Map<number, Type>>();
@@ -81,6 +82,7 @@ export class Resolver {
         const sdk = project.builtinSource();
         this.builtin = builtins(sdk);
         if (sdk) {
+            this.integerBound = sdk.globals.get("integer")?.[0].generics?.[0];
             for (const [name, entries] of sdk.imports) {
                 if (entries.some(entry => entry.exported)) {
                     this.library.set(name, project.exported(sdk, name));
@@ -317,6 +319,14 @@ export class Resolver {
     private members(owner: Type, name: string, seen = new Set<Binding>()): Target[] {
         const sdk = this.library.get(owner.name);
         const decl = owner.decl ?? sdk?.[0];
+        // Integer arithmetic is declared once on the SDK's structural
+        // contract. A concrete receiver keeps its own type for Self.
+        if (isInteger(owner.name) && this.integerBound?.constraint !== undefined) {
+            const methods = this.required(this.integerBound.file, this.integerBound, owner, name, seen);
+            if (methods.length) {
+                return methods;
+            }
+        }
         if (decl && this.builtin.declarations.has(decl)) {
             const builtin = this.builtin.member(owner.name, name);
             return builtin ? [builtin] : [];
@@ -351,7 +361,7 @@ export class Resolver {
         if (decl?.kind === "type") {
             group = "string";
         } else if (decl?.kind === "interface" && this.project.inStdlib(decl.file) &&
-            ["Integer", "SignedInteger", "UnsignedInteger"].includes(owner.name)) {
+            owner.name === "Integer") {
             group = "integer";
         }
         const extension = decl && this.project.inStdlib(decl.file) && this.builtin.get(owner.name + "." + name);
