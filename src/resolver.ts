@@ -4,7 +4,7 @@
 import { builtins, Intrinsic, isInteger } from "./builtins";
 import { identifier } from "./lexer";
 import { Project } from "./project";
-import { type Binding, type Constraint, iterationAttributes, keywords, records, type Site, Source } from "./source";
+import { type Binding, type Constraint, type Refinement, iterationAttributes, keywords, records, type Site, Source } from "./source";
 
 export type Target = Source | Binding | Intrinsic;
 
@@ -74,7 +74,7 @@ export class Resolver {
     private readonly implementations = new Map<Binding, Binding[]>();
     private readonly aliases = new Map<Binding, Type>();
     private readonly readingAlias = new Set<Binding>();
-    private readonly requirements = new Map<Binding, Map<string, Target[]>>();
+    private readonly requirements = new Map<Binding | Refinement, Map<string, Target[]>>();
     private depth = 0;
 
     constructor(readonly project: Project, private readonly navigation = true) {
@@ -144,16 +144,7 @@ export class Resolver {
             if (modules.length) {
                 return modules.flatMap(module => this.project.exported(module, word));
             }
-            return choices(this.receiver(file, i)).flatMap(owner => {
-                const targets = this.members(owner, word);
-                if (owner.decl?.kind !== "typeParameter") {
-                    return targets;
-                }
-                const tests = file.enclosing(i, functions)?.refinements ?? [];
-                const additional = tests.flatMap(test => this.resolveAll(file, test.index).includes(owner.decl!)
-                    ? this.promised(file, test.bound, word, new Set(), owner) : []);
-                return targets.concat(additional);
-            });
+            return choices(this.receiver(file, i)).flatMap(owner => this.membersAt(file, i, owner));
         }
         if (file.text(i - 1) === "@") {
             const attr = this.builtin.get("@" + word);
@@ -274,19 +265,53 @@ export class Resolver {
 
     // A union can expose only members available on every alternative.
     // https://github.com/microsoft/TypeScript/blob/c63de15a992d37f0d6cec03ac7631872838602cb/src/compiler/checker.ts
+    // The declared bound and each method-local refinement have separate
+    // lifetimes. Partial edits can also make two bounds refer to each other.
+    private required(file: Source, site: Binding | Refinement, owner: Type, name: string,
+                     seen = new Set<Binding>()): Target[] {
+        let cache = this.requirements.get(site);
+        if (!cache) {
+            cache = new Map();
+            this.requirements.set(site, cache);
+        }
+        const known = cache.get(name);
+        if (known) {
+            return known;
+        }
+        cache.set(name, []);
+        const bound = "bound" in site ? site.bound : site.constraint!;
+        const targets = this.promised(file, bound, name, seen, owner);
+        cache.set(name, targets);
+        return targets;
+    }
+
     private promised(file: Source, bound: Constraint, name: string, seen: Set<Binding>, context: Type): Target[] {
         if (typeof bound === "number") {
             return choices(this.readType(file, bound, context)).flatMap(owner => this.members(owner, name, seen));
         }
-        const targets: Target[] = [];
+        const targets = new Set<Target>();
         for (const part of bound.parts) {
             const members = this.promised(file, part, name, new Set(seen), context);
             if (bound.operator === "|" && !members.length) {
                 return [];
             }
-            targets.push(...members);
+            for (const member of members) {
+                targets.add(member);
+            }
         }
-        return targets;
+        return [...targets];
+    }
+
+    private membersAt(file: Source, i: number, owner: Type): Target[] {
+        const name = file.text(i);
+        const targets = this.members(owner, name);
+        const decl = owner.decl;
+        if (decl?.file !== file || !decl.refinements) {
+            return targets;
+        }
+        const local = decl.refinements.flatMap(test => test.start <= i && i < test.end
+            ? this.required(file, test, owner, name) : []);
+        return targets.concat(local);
     }
 
     private members(owner: Type, name: string, seen = new Set<Binding>()): Target[] {
@@ -302,21 +327,7 @@ export class Resolver {
             }
             seen.add(decl);
             if (decl.constraint !== undefined) {
-                // The declared bound is independent of individual callers.
-                // A partial edit can also make two bounds refer to each other.
-                let cache = this.requirements.get(decl);
-                if (!cache) {
-                    cache = new Map();
-                    this.requirements.set(decl, cache);
-                }
-                const known = cache.get(name);
-                if (known) {
-                    return known;
-                }
-                cache.set(name, []);
-                const required = this.promised(decl.file, decl.constraint, name, seen, owner);
-                cache.set(name, required);
-                return required;
+                return this.required(decl.file, decl, owner, name, seen);
             }
             const found = decl.members?.get(name);
             if (found) {
@@ -529,8 +540,7 @@ export class Resolver {
             }
             if (result) {
                 // Resolve each selection in the already substituted prefix.
-                const member = file.text(i);
-                result = combine(choices(result).flatMap(owner => this.members(owner, member)
+                result = combine(choices(result).flatMap(owner => this.membersAt(file, i, owner)
                     .map(target => this.declaredType(target, args, owner))));
             } else if (file.text(i) === "Self" && context) {
                 result = context;

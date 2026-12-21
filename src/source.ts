@@ -19,6 +19,12 @@ export interface Site {
 
 export type Constraint = number | { operator: "&" | "|"; parts: Constraint[] };
 
+export interface Refinement {
+    start: number;
+    end: number;
+    bound: Constraint;
+}
+
 export interface Binding extends Site {
     start: number;
     end: number;
@@ -36,7 +42,7 @@ export interface Binding extends Site {
     members?: Map<string, Binding[]>;
     parameters?: Binding[];
     generics?: Binding[];
-    refinements?: { index: number; bound: Constraint }[];
+    refinements?: Refinement[];
     constraint?: Constraint;
     bases?: number[];
     payload?: number[];
@@ -312,15 +318,16 @@ export class Source {
         return end - 1;
     }
 
-    private constraint(i: number, operator: "&" | "|" = "|"): [Constraint, number] {
+    private constraint(i: number, operator: "&" | "|" = "|", depth = 0): [Constraint, number] {
         const parts: Constraint[] = [];
         for (;;) {
             if (operator === "|") {
-                const [part, next] = this.constraint(i, "&");
+                const [part, next] = this.constraint(i, "&", depth);
                 parts.push(part);
                 i = next;
             } else if (this.text(i) === "(" && this.tokens[i].pair > i) {
-                parts.push(this.constraint(i + 1)[0]);
+                // A partially written source file can exceed the compiler nesting limit.
+                parts.push(depth < 128 ? this.constraint(i + 1, "|", depth + 1)[0] : i);
                 i = this.after(i);
             } else {
                 parts.push(i);
@@ -334,12 +341,12 @@ export class Source {
         return [parts.length === 1 ? parts[0] : { operator, parts }, i];
     }
 
-    private typeParameters(i: number, decl: Binding): number {
+    private typeParameters(i: number, decl: Binding, first?: number): number {
         if (this.text(i) !== "<") {
             return i;
         }
         decl.generics = [];
-        const first = this.attributeArgument(decl.index - 1, "always") ?? i + 1;
+        first ??= [...this.attributeArguments(decl.index - 1, "always")].at(-1) ?? i + 1;
         const end = this.end(i);
         for (let j = i + 1; j < end; j++) {
             j = this.unqualified(j);
@@ -391,6 +398,10 @@ export class Source {
     }
 
     private attributeArgument(i: number, attribute: string): number | undefined {
+        return this.attributeArguments(i, attribute).next().value;
+    }
+
+    private *attributeArguments(i: number, attribute: string): Generator<number, undefined> {
         if (this.text(i - 1) === "static") {
             i--;
         }
@@ -404,7 +415,7 @@ export class Source {
                 break;
             }
             if (start + 1 === name && this.text(name) === attribute && this.text(name + 1) === "(") {
-                return name + 2;
+                yield name + 2;
             }
             j = start - 1;
         }
@@ -459,18 +470,9 @@ export class Source {
     }
 
     private signature(i: number, decl: Binding): number {
-        // Keep method-specific @always bounds separate from the receiver.
-        const first = this.attributeArgument(decl.index - 1, "always");
-        if (first !== undefined) {
-            const end = this.end(first - 1);
-            for (let j = first; j < end; j = this.after(j)) {
-                if ((j === first || this.text(j - 1) === "&&") && this.text(j + 1) === "is") {
-                    const [bound] = this.constraint(j + 2);
-                    (decl.refinements ??= []).push({ index: j, bound });
-                }
-            }
-        }
-        i = this.typeParameters(i, decl);
+        const guards = [...this.attributeArguments(decl.index - 1, "always")];
+        const start = guards.at(-1) ?? i + 1;
+        i = this.typeParameters(i, decl, start);
         if (this.text(i) !== "(") {
             return i - 1;
         }
@@ -487,7 +489,24 @@ export class Source {
             decl.type = i;
             i = this.typeEnd(i);
         }
-        return this.body(i, decl);
+        const last = this.body(i, decl);
+        const end = this.text(i) === "{" ? this.end(i) : i;
+        // All clauses apply throughout the signature and body. Attach the
+        // interval to the parameter, keeping the receiver's own bound intact.
+        for (const first of guards) {
+            const close = this.end(first - 1);
+            for (let j = first; j < close; j = this.after(j)) {
+                if ((j !== first && this.text(j - 1) !== "&&") || this.text(j + 1) !== "is") {
+                    continue;
+                }
+                const param = this.locals(j).find(binding => binding.kind === "typeParameter");
+                if (param) {
+                    const [bound] = this.constraint(j + 2);
+                    (param.refinements ??= []).push({ start, end, bound });
+                }
+            }
+        }
+        return last;
     }
 
     private parameters(open: number, decl: Binding): void {

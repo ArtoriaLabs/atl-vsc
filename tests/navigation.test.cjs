@@ -185,8 +185,8 @@ interface Sink {
 type Stream = Source | Sink
 type Duplex = Source & Sink
 
-@always(V is C.Item)
-func item<V Plain, C Source>(value V) C.Item {
+@always(V is C.Item && C is Source)
+func item<V Plain, C Plain>(value V) C.Item {
     return value
 }
 func copy<C Duplex>(input C, @borrow_mut out C) {
@@ -195,27 +195,38 @@ func copy<C Duplex>(input C, @borrow_mut out C) {
 func test<U C.Item, C Stream>(value U, stream C) {
     stream.read()
 }
-struct Wrapper<T Plain, const CAP usize> {
+struct Wrapper<T Plain, W Plain, const CAP usize> {
     @always(T is Source)
-    func use(value T) {
+    @always(W is T.Item)
+    func use(value T, item T.Item) T.Item {
         value.read()
         CAP.leading_zeros()
+        return item
     }
     func other(value T) {
         value.read()
+        var missing T.Item
     }
 }
 func partial<A B.Word, B A.Word>(value A) {
     value.unfinished
 }
+@always(A is B.Word && B is A.Word)
+func partial_condition<A Plain, B Plain>(value A) {
+    value.unfinished
+}
 `);
     const resolver = new Resolver(project);
     const source = definition(resolver, file, "Source");
-    const [always, result, forward] = file.occurrences.get("Item").filter(i => file.text(i - 1) === ".");
+    const [always, result, forward, guard, input, output, other] = file.occurrences.get("Item").filter(i => file.text(i - 1) === ".");
     assert.equal(resolver.resolve(file, always)?.owner, source);
     assert.equal(resolver.resolve(file, result)?.owner, source);
     const shared = resolver.resolveAll(file, forward);
     assert.equal(shared.length, 2);
+    for (const index of [guard, input, output]) {
+        assert.equal(resolver.resolve(file, index)?.owner, source);
+    }
+    assert.equal(resolver.resolve(file, other), undefined);
     assert.equal(definition(resolver, file, "write", 1), definition(resolver, file, "write"));
     assert.equal(definition(resolver, file, "read", 1), definition(resolver, file, "read"));
     const reads = file.occurrences.get("read");
@@ -224,5 +235,7 @@ func partial<A B.Word, B A.Word>(value A) {
     assert.equal(resolver.resolve(file, reads[4]), undefined);
     assert.equal(describe(definition(resolver, file, "CAP", 1)).signature, "const CAP usize");
     assert.equal(definition(resolver, file, "leading_zeros").file, project.builtinSource());
-    assert.equal(resolver.resolve(file, file.occurrences.get("unfinished")[0]), undefined);
+    for (const index of file.occurrences.get("unfinished")) {
+        assert.equal(resolver.resolve(file, index), undefined);
+    }
 });

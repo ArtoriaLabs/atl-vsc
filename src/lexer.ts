@@ -20,7 +20,7 @@ const closing = new Map([["(", ")"], ["[", "]"], ["{", "}"], ["<", ">"]]);
 export function scan(source: string): Token[] {
     const tokens: Token[] = [];
     const stack: number[] = [];
-    const lexeme = /[ \t\r\n\uFEFF]+|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|`[^`]*(?:`|$)|f"|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[A-Za-z_]\w*|0[xXbBoO]\w*|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?[\d_]+)?|:=|=>|\?\?=?|\?\.|\.\.|./y;
+    const lexeme = /[ \t\r\n\uFEFF]+|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|`[^`]*(?:`|$)|f"|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[A-Za-z_]\w*|0[xXbBoO]\w*|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?[\d_]+)?|:=|=>|&&|\|\||\?\?=?|\?\.|\.\.|./y;
     const fragment = /(?:\\.|\{\{|\}\}|[^"\\{\n])*/y;
     const interpolation = new Set<number>();
     let offset = 0;
