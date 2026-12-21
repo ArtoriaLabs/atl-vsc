@@ -17,6 +17,8 @@ export interface Site {
     kind: string;
 }
 
+export type Constraint = number | { operator: "&" | "|"; parts: Constraint[] };
+
 export interface Binding extends Site {
     start: number;
     end: number;
@@ -34,7 +36,8 @@ export interface Binding extends Site {
     members?: Map<string, Binding[]>;
     parameters?: Binding[];
     generics?: Binding[];
-    genericOwner?: Binding;
+    refinements?: { index: number; bound: Constraint }[];
+    constraint?: Constraint;
     bases?: number[];
     payload?: number[];
 }
@@ -126,12 +129,15 @@ export class Source {
         if (!identifier(this.text(i))) {
             return i;
         }
-        i++;
-        while (this.text(i) === "." && identifier(this.text(i + 1))) {
-            i += 2;
-        }
-        if (this.text(i) === "<") {
-            i = this.after(i);
+        for (;;) {
+            i++;
+            if (this.text(i) === "<") {
+                i = this.after(i);
+            }
+            if (this.text(i) !== "." || !identifier(this.text(i + 1))) {
+                break;
+            }
+            i++;
         }
         while (this.text(i) === "?" || this.text(i) === "[") {
             i = this.after(i);
@@ -192,7 +198,8 @@ export class Source {
             } else if (p < 0 && (word === "from" || word === "import") &&
                 (!this.sameLine(i - 1, i) || this.text(i - 1) === ";")) {
                 i = this.importStatement(i);
-            } else if ((p < 0 || owner?.kind === "class" || owner?.kind === "struct") && records.has(word)) {
+            } else if (records.has(word) && (p < 0 || owner?.kind === "class" || owner?.kind === "struct" ||
+                word === "type" && (owner?.kind === "interface" || owner?.kind === "oneof"))) {
                 i = this.record(i, owner);
             } else if (word === "func" && identifier(this.text(i + 1))) {
                 const record = owner?.members ? owner : undefined;
@@ -305,30 +312,60 @@ export class Source {
         return end - 1;
     }
 
+    private constraint(i: number, operator: "&" | "|" = "|"): [Constraint, number] {
+        const parts: Constraint[] = [];
+        for (;;) {
+            if (operator === "|") {
+                const [part, next] = this.constraint(i, "&");
+                parts.push(part);
+                i = next;
+            } else if (this.text(i) === "(" && this.tokens[i].pair > i) {
+                parts.push(this.constraint(i + 1)[0]);
+                i = this.after(i);
+            } else {
+                parts.push(i);
+                i = this.typeEnd(i);
+            }
+            if (this.text(i) !== operator) {
+                break;
+            }
+            i++;
+        }
+        return [parts.length === 1 ? parts[0] : { operator, parts }, i];
+    }
+
     private typeParameters(i: number, decl: Binding): number {
         if (this.text(i) !== "<") {
             return i;
         }
         decl.generics = [];
+        const first = this.attributeArgument(decl.index - 1, "always") ?? i + 1;
         const end = this.end(i);
         for (let j = i + 1; j < end; j++) {
             j = this.unqualified(j);
-            if (this.text(j) === "const") {
+            const constant = this.text(j) === "const";
+            if (constant) {
                 j++;
             }
-            const param = this.bind(j, "typeParameter", j, end);
-            param.genericOwner = decl;
+            // A preceding bound may refer to a later parameter.
+            const param = this.bind(j, constant ? "constant" : "typeParameter", first, end);
+            param.headerStart = constant ? j - 1 : j;
             decl.generics.push(param);
-            // Bounds may contain nested generic arguments, unions and
-            // intersections. Only a top-level comma begins another slot.
-            j++;
-            while (j < end && this.text(j) !== "," && this.text(j) !== "=") {
-                j = this.after(j);
-            }
-            if (this.text(j) === "=") {
+            if (constant) {
                 param.type = j + 1;
                 j = this.typeEnd(j + 1);
+            } else {
+                [param.constraint, j] = this.constraint(j + 1);
             }
+            if (this.text(j) === "=") {
+                if (constant) {
+                    param.initializer = j + 1;
+                } else {
+                    param.type = j + 1;
+                }
+                j = this.typeEnd(j + 1);
+            }
+            param.headerEnd = j;
             if (this.text(j) !== ",") {
                 break;
             }
@@ -354,6 +391,9 @@ export class Source {
     }
 
     private attributeArgument(i: number, attribute: string): number | undefined {
+        if (this.text(i - 1) === "static") {
+            i--;
+        }
         for (let j = i - 1; j >= 0;) {
             const name = this.text(j) === ")" ? this.tokens[j].pair - 1 : j;
             let start = name - 1;
@@ -394,8 +434,17 @@ export class Source {
                 if (this.text(i + 1) === "func") {
                     return this.signature(i + 2, decl);
                 }
-                decl.alias = i + 1;
-                return this.body(this.typeEnd(decl.alias), decl);
+                const [bound, end] = this.constraint(i + 1);
+                if (typeof bound === "number") {
+                    decl.alias = bound;
+                } else {
+                    decl.constraint = bound;
+                }
+                return this.body(end, decl);
+            }
+            if (owner?.kind === "interface") {
+                [decl.constraint, i] = this.constraint(i);
+                return this.body(i, decl);
             }
             i++;
         }
@@ -410,6 +459,17 @@ export class Source {
     }
 
     private signature(i: number, decl: Binding): number {
+        // Keep method-specific @always bounds separate from the receiver.
+        const first = this.attributeArgument(decl.index - 1, "always");
+        if (first !== undefined) {
+            const end = this.end(first - 1);
+            for (let j = first; j < end; j = this.after(j)) {
+                if ((j === first || this.text(j - 1) === "&&") && this.text(j + 1) === "is") {
+                    const [bound] = this.constraint(j + 2);
+                    (decl.refinements ??= []).push({ index: j, bound });
+                }
+            }
+        }
         i = this.typeParameters(i, decl);
         if (this.text(i) !== "(") {
             return i - 1;

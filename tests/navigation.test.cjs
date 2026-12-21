@@ -102,3 +102,127 @@ func paint(src Pixels, @borrow_mut dst List<Pixel>, colors byte[]) Result {
     assert.equal(definition(resolver, file, "color", 2), field);
     assert.equal(definition(resolver, file, "value", 1), definition(resolver, file, "value"));
 });
+
+test("float methods and associated types resolve through the declared SDK interface", async () => {
+    const { project, file } = await open(`
+from std.generics import Float
+
+@pure
+func restore<T Float>(word T.Bits) T.Bits {
+    return T.from_bits(word).bits()
+}
+
+@pure
+func read(value float32) float32.Bits {
+    return value.bits()
+}
+`);
+    // There are no call sites from which to guess T.
+    for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
+        const contract = definition(resolver, file, "Float");
+        const narrow = definition(resolver, file, "float32");
+        assert.equal(narrow.file, definition(resolver, project.builtinSource(), "float64").file);
+        assert.notEqual(narrow.file, project.builtinSource());
+        const associated = definition(resolver, file, "Bits");
+        assert.equal(associated.owner, contract);
+        assert.equal(definition(resolver, file, "Bits", 1), associated);
+        assert.equal(describe(associated).signature, "type Bits UnsignedInteger");
+        assert.equal(definition(resolver, file, "from_bits").owner, contract);
+        assert.equal(definition(resolver, file, "bits").owner, contract);
+        assert.equal(definition(resolver, contract.file, "Self"), contract);
+        assert.equal(definition(resolver, file, "Bits", 2).owner, narrow);
+        assert.equal(definition(resolver, file, "bits", 1).owner, narrow);
+    }
+});
+
+test("member aliases are substituted separately for each receiver", async () => {
+    const { project, file } = await open(`
+from std.generics import Any
+
+struct Pixel {
+    var color uint32
+}
+struct Label {
+    var text string
+}
+struct Box<T Any> {
+    type Item = T
+    var value Item
+}
+interface Source {
+    type Item Any
+}
+@pure
+func item<C Source>(input C, value C.Item) C.Item {
+    return value
+}
+func use(a Box<Pixel>, b Box<Label>) {
+    println(a.value.color, b.value.text)
+    println(item(a, a.value).color, item(b, b.value).text)
+}
+`);
+    const resolver = new Resolver(project);
+    for (const name of ["color", "text"]) {
+        const field = definition(resolver, file, name);
+        assert.equal(definition(resolver, file, name, 1), field);
+        assert.equal(definition(resolver, file, name, 2), field);
+    }
+});
+
+test("forward bounds and contract alternatives resolve without call sites", async () => {
+    const { project, file } = await open(`
+from std.contracts import always
+from std.generics import Plain
+
+interface Source {
+    type Item Plain
+    func read() Item
+}
+interface Sink {
+    type Item Plain
+    func write(item Item)
+}
+type Stream = Source | Sink
+type Duplex = Source & Sink
+
+@always(V is C.Item)
+func item<V Plain, C Source>(value V) C.Item {
+    return value
+}
+func copy<C Duplex>(input C, @borrow_mut out C) {
+    out.write(input.read())
+}
+func test<U C.Item, C Stream>(value U, stream C) {
+    stream.read()
+}
+struct Wrapper<T Plain, const CAP usize> {
+    @always(T is Source)
+    func use(value T) {
+        value.read()
+        CAP.leading_zeros()
+    }
+    func other(value T) {
+        value.read()
+    }
+}
+func partial<A B.Word, B A.Word>(value A) {
+    value.unfinished
+}
+`);
+    const resolver = new Resolver(project);
+    const source = definition(resolver, file, "Source");
+    const [always, result, forward] = file.occurrences.get("Item").filter(i => file.text(i - 1) === ".");
+    assert.equal(resolver.resolve(file, always)?.owner, source);
+    assert.equal(resolver.resolve(file, result)?.owner, source);
+    const shared = resolver.resolveAll(file, forward);
+    assert.equal(shared.length, 2);
+    assert.equal(definition(resolver, file, "write", 1), definition(resolver, file, "write"));
+    assert.equal(definition(resolver, file, "read", 1), definition(resolver, file, "read"));
+    const reads = file.occurrences.get("read");
+    assert.equal(resolver.resolve(file, reads[2]), undefined);
+    assert.equal(resolver.resolve(file, reads[3])?.owner, source);
+    assert.equal(resolver.resolve(file, reads[4]), undefined);
+    assert.equal(describe(definition(resolver, file, "CAP", 1)).signature, "const CAP usize");
+    assert.equal(definition(resolver, file, "leading_zeros").file, project.builtinSource());
+    assert.equal(resolver.resolve(file, file.occurrences.get("unfinished")[0]), undefined);
+});

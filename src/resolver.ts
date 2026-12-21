@@ -4,7 +4,7 @@
 import { builtins, Intrinsic, isInteger } from "./builtins";
 import { identifier } from "./lexer";
 import { Project } from "./project";
-import { type Binding, iterationAttributes, keywords, records, type Site, Source } from "./source";
+import { type Binding, type Constraint, iterationAttributes, keywords, records, type Site, Source } from "./source";
 
 export type Target = Source | Binding | Intrinsic;
 
@@ -71,9 +71,10 @@ export class Resolver {
     private readonly targets = new Map<Source, Map<number, Target[]>>();
     private readonly types = new Map<Source, Map<number, Type>>();
     private readonly macros = new Map<string, Binding[]>();
-    private readonly instances = new Map<Binding, Type[]>();
     private readonly implementations = new Map<Binding, Binding[]>();
     private readonly aliases = new Map<Binding, Type>();
+    private readonly readingAlias = new Set<Binding>();
+    private readonly requirements = new Map<Binding, Map<string, Target[]>>();
     private depth = 0;
 
     constructor(readonly project: Project, private readonly navigation = true) {
@@ -143,7 +144,16 @@ export class Resolver {
             if (modules.length) {
                 return modules.flatMap(module => this.project.exported(module, word));
             }
-            return choices(this.receiver(file, i)).flatMap(owner => this.members(owner, word));
+            return choices(this.receiver(file, i)).flatMap(owner => {
+                const targets = this.members(owner, word);
+                if (owner.decl?.kind !== "typeParameter") {
+                    return targets;
+                }
+                const tests = file.enclosing(i, functions)?.refinements ?? [];
+                const additional = tests.flatMap(test => this.resolveAll(file, test.index).includes(owner.decl!)
+                    ? this.promised(file, test.bound, word, new Set(), owner) : []);
+                return targets.concat(additional);
+            });
         }
         if (file.text(i - 1) === "@") {
             const attr = this.builtin.get("@" + word);
@@ -152,6 +162,12 @@ export class Resolver {
             }
         } else if (keywords.has(word)) {
             return this.builtin.get(word);
+        }
+        if (word === "Self") {
+            const contract = file.enclosing(i, records);
+            if (contract?.kind === "interface") {
+                return contract;
+            }
         }
         if (word === "this" || word === "base") {
             const owner = file.enclosing(i, records);
@@ -256,6 +272,23 @@ export class Resolver {
         return matches;
     }
 
+    // A union can expose only members available on every alternative.
+    // https://github.com/microsoft/TypeScript/blob/c63de15a992d37f0d6cec03ac7631872838602cb/src/compiler/checker.ts
+    private promised(file: Source, bound: Constraint, name: string, seen: Set<Binding>, context: Type): Target[] {
+        if (typeof bound === "number") {
+            return choices(this.readType(file, bound, context)).flatMap(owner => this.members(owner, name, seen));
+        }
+        const targets: Target[] = [];
+        for (const part of bound.parts) {
+            const members = this.promised(file, part, name, new Set(seen), context);
+            if (bound.operator === "|" && !members.length) {
+                return [];
+            }
+            targets.push(...members);
+        }
+        return targets;
+    }
+
     private members(owner: Type, name: string, seen = new Set<Binding>()): Target[] {
         const sdk = this.library.get(owner.name);
         const decl = owner.decl ?? sdk?.[0];
@@ -268,6 +301,23 @@ export class Resolver {
                 return [];
             }
             seen.add(decl);
+            if (decl.constraint !== undefined) {
+                // The declared bound is independent of individual callers.
+                // A partial edit can also make two bounds refer to each other.
+                let cache = this.requirements.get(decl);
+                if (!cache) {
+                    cache = new Map();
+                    this.requirements.set(decl, cache);
+                }
+                const known = cache.get(name);
+                if (known) {
+                    return known;
+                }
+                cache.set(name, []);
+                const required = this.promised(decl.file, decl.constraint, name, seen, owner);
+                cache.set(name, required);
+                return required;
+            }
             const found = decl.members?.get(name);
             if (found) {
                 if (this.navigation && decl.kind === "interface") {
@@ -289,6 +339,9 @@ export class Resolver {
         let group = decl && !sdk?.includes(decl) ? decl.kind : owner.name;
         if (decl?.kind === "type") {
             group = "string";
+        } else if (decl?.kind === "interface" && this.project.inStdlib(decl.file) &&
+            ["Integer", "SignedInteger", "UnsignedInteger"].includes(owner.name)) {
+            group = "integer";
         }
         const extension = decl && this.project.inStdlib(decl.file) && this.builtin.get(owner.name + "." + name);
         const intrinsic = extension || (owner.name && this.builtin.member(group, name));
@@ -343,61 +396,8 @@ export class Resolver {
                     }
                 }
             }
-            const candidates = this.specializations(owner.decl);
-            if (candidates.length) {
-                return combine(candidates);
-            }
         }
         return owner;
-    }
-
-    // Follow actual uses of the generic declaration, including forwarding
-    // through another generic. Cache before descending to break cycles.
-    private specializations(param: Binding): Type[] {
-        const known = this.instances.get(param);
-        if (known) {
-            return known;
-        }
-        this.instances.set(param, []);
-        const generic = param.genericOwner;
-        if (!generic?.generics) {
-            return [];
-        }
-        const results = new Set<Type>();
-        const position = generic.generics.indexOf(param);
-        const add = (arg: Type) => {
-            for (const value of choices(arg)) {
-                if (value.decl?.kind === "typeParameter") {
-                    for (const concrete of this.specializations(value.decl)) {
-                        results.add(concrete);
-                    }
-                } else if (value.name) {
-                    results.add(value);
-                }
-            }
-        };
-        if (param.type !== undefined) {
-            add(this.readType(param.file, param.type));
-        }
-        if (this.navigation) {
-            for (const { file, index } of this.references([generic], false)) {
-                const open = index + 1;
-                if (file.text(open) === "<" && file.tokens[open].pair > open) {
-                    const arg = this.typeArgs(file, open)[position];
-                    if (arg) {
-                        add(arg);
-                    }
-                } else if (file.text(open) === "(" && generic.parameters) {
-                    const arg = this.inferArguments(file, open, generic)[position];
-                    if (arg) {
-                        add(arg);
-                    }
-                }
-            }
-        }
-        const instances = [...results];
-        this.instances.set(param, instances);
-        return instances;
     }
 
     private contextualType(file: Source, i: number): Type {
@@ -460,57 +460,90 @@ export class Resolver {
 
     // Keep the name itself navigable. Resolve members and element types
     // against the underlying declaration, including aliases in the SDK.
-    private alias(decl: Binding): Type {
-        let result = this.aliases.get(decl);
-        if (!result) {
-            this.aliases.set(decl, unknown);
-            result = this.readType(decl.file, decl.alias!);
+    private alias(decl: Binding, owner?: Type): Type {
+        // A member alias such as Channel<T>.Word depends on its receiver.
+        // Only file-level aliases have one result for the entire snapshot.
+        const known = this.aliases.get(decl);
+        if (known || this.readingAlias.has(decl)) {
+            return known ?? unknown;
+        }
+        this.readingAlias.add(decl);
+        const result = this.readType(decl.file, decl.alias!, decl.owner ? owner : undefined);
+        this.readingAlias.delete(decl);
+        if (!decl.owner) {
             this.aliases.set(decl, result);
         }
         return result;
     }
 
+    private declaredType(target: Target, args: Type[] | undefined, context?: Type): Type {
+        if (target instanceof Source) {
+            return unknown;
+        }
+        const decl = target instanceof Intrinsic ? target.definition : target;
+        if (decl.alias !== undefined) {
+            return this.alias(decl, context);
+        }
+        if (decl.kind === "typeParameter") {
+            for (let scope = context; scope; scope = scope.outer) {
+                const index = scope.decl?.generics?.indexOf(decl) ?? -1;
+                if (index >= 0) {
+                    const arg = scope.args?.[index];
+                    if (!arg && decl.type !== undefined) {
+                        return this.readType(decl.file, decl.type, scope);
+                    }
+                    return arg ?? declared(decl);
+                }
+            }
+        }
+        return declared(decl, args);
+    }
+
     private readType(file: Source, i: number, context?: Type): Type {
+        if (this.depth > 80) {
+            return unknown;
+        }
+        this.depth++;
+        const result = this.readInContext(file, i, context);
+        this.depth--;
+        return result;
+    }
+
+    private readInContext(file: Source, i: number, context?: Type): Type {
         if (context?.alternatives) {
             return combine(context.alternatives.map(t => this.readType(file, i, t)));
         }
         i = file.unqualified(i);
-        while (file.text(i + 1) === ".") {
+        let targets = this.resolveAll(file, i);
+        if (file.text(i + 1) === "." && targets.some(t => t instanceof Source)) {
             i += 2;
+            targets = this.resolveAll(file, i);
         }
-        const targets = this.resolveAll(file, i);
-        let result = type(file.text(i));
         let j = i + 1;
-        if (file.text(j) === "<" && file.tokens[j].pair > j) {
-            result.args = this.typeArgs(file, j, context);
-            j = file.after(j);
-        }
-        if (targets.length) {
-            result = combine(targets.map(target => {
-                if (target instanceof Source) {
-                    return result;
-                }
-                const decl = target instanceof Intrinsic ? target.definition : target;
-                if (decl.alias !== undefined) {
-                    return this.alias(decl);
-                }
-                if (target instanceof Intrinsic) {
-                    return declared(decl, result.args);
-                }
-                if (target.kind === "typeParameter") {
-                    for (let scope = context; scope; scope = scope.outer) {
-                        const index = scope.decl?.generics?.indexOf(target) ?? -1;
-                        if (index >= 0) {
-                            const arg = scope.args?.[index];
-                            if (!arg && target.type !== undefined) {
-                                return this.readType(target.file, target.type);
-                            }
-                            return arg ?? declared(target);
-                        }
-                    }
-                }
-                return declared(target, result.args);
-            }));
+        let result: Type | undefined;
+        for (;;) {
+            let args: Type[] | undefined;
+            if (file.text(j) === "<" && file.tokens[j].pair > j) {
+                args = this.typeArgs(file, j, context);
+                j = file.after(j);
+            }
+            if (result) {
+                // Resolve each selection in the already substituted prefix.
+                const member = file.text(i);
+                result = combine(choices(result).flatMap(owner => this.members(owner, member)
+                    .map(target => this.declaredType(target, args, owner))));
+            } else if (file.text(i) === "Self" && context) {
+                result = context;
+            } else if (targets.length) {
+                result = combine(targets.map(target => this.declaredType(target, args, context)));
+            } else {
+                result = type(file.text(i), ...(args ?? []));
+            }
+            if (file.text(j) !== "." || !identifier(file.text(j + 1))) {
+                break;
+            }
+            i = j + 1;
+            j += 2;
         }
         while (file.text(j) === "[" || file.text(j) === "?") {
             if (file.text(j) === "[") {
@@ -661,7 +694,10 @@ export class Resolver {
         }
         const decl = target instanceof Intrinsic ? target.definition : target;
         if (decl.alias !== undefined) {
-            return this.alias(decl);
+            return this.alias(decl, owner);
+        }
+        if (decl.kind === "typeParameter") {
+            return declared(decl);
         }
         if (name === "base") {
             const parent = file.enclosing(i, records)?.bases?.[0];
@@ -735,8 +771,6 @@ export class Resolver {
             case "integer":
             case "bitflags":
                 return declared(group, [receiver]);
-            case "float":
-                return declared(group, [receiver, type(receiver.name === "float32" ? "uint32" : "uint64")]);
             case "sequence":
                 return declared(group, [element(receiver)]);
             default:

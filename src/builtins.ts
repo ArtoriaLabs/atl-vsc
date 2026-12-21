@@ -58,8 +58,6 @@ export class Builtins {
         let group = type;
         if (isInteger(type)) {
             group = "integer";
-        } else if (/^float\d+$/.test(type)) {
-            group = "float";
         } else if (["List", "string", "array"].includes(type)) {
             group = "sequence";
         }
