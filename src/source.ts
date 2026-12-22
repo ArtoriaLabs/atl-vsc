@@ -34,6 +34,7 @@ export interface Binding extends Site {
     headerEnd?: number;
     type?: number;
     alias?: number;
+    representation?: number;
     initializer?: number;
     iteration?: "key" | "value";
     iterators?: string[];
@@ -484,7 +485,7 @@ export class Source {
                 [decl.constraint, i] = this.constraint(i);
                 return this.body(i, decl);
             }
-            i++;
+            decl.representation = i++;
         }
         if (this.text(i) === ":") {
             decl.bases = [];

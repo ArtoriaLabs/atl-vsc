@@ -365,7 +365,7 @@ export class Resolver {
         let group = decl && !sdk?.includes(decl) ? decl.kind : owner.name;
         if (decl && (this.sequences.get(owner.name) === decl || (name === "len" && decl.view))) {
             group = "sequence";
-        } else if (decl?.kind === "type") {
+        } else if (decl?.representation !== undefined && decl.file.text(decl.representation) === "string") {
             group = "string";
         } else if (decl?.kind === "interface" && this.project.inStdlib(decl.file) &&
             owner.name === "Integer") {
@@ -684,9 +684,9 @@ export class Resolver {
         return value.args?.at(-1) ?? unknown;
     }
 
-    private indexed(owner: Type, range: boolean): Type {
+    private indexed(owner: Type, access: "index" | "slice" | "window"): Type {
         const indexer = owner.decl?.indexer;
-        if (!range && indexer?.type !== undefined) {
+        if (access === "index" && indexer?.type !== undefined) {
             return this.readType(indexer.file, indexer.type, owner);
         }
         const view = owner.decl?.view;
@@ -694,8 +694,8 @@ export class Resolver {
             owner = this.readType(view.file, view.type, owner);
         }
         const item = this.element(owner);
-        if (range) {
-            return this.sequence(item, false);
+        if (access !== "index") {
+            return this.sequence(item, access === "window");
         }
         return owner.name === "FrozenMap" ? type("Result", item) : item;
     }
@@ -715,7 +715,8 @@ export class Resolver {
             while (j < i && file.text(j) !== "..") {
                 j = file.after(j);
             }
-            return combine(choices(owner).map(t => this.indexed(t, j < i)));
+            const access = j === i ? "index" : file.text(j + 1) === "+" ? "window" : "slice";
+            return combine(choices(owner).map(t => this.indexed(t, access)));
         }
         if (word === ">" && file.tokens[i].pair >= 0) {
             const open = file.tokens[i].pair;

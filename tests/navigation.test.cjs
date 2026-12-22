@@ -48,7 +48,11 @@ func use(rows Rows<Cell, 2>, window Window) {
     d := window[..].at(0)?
     e := rows[0]
     f := data[..][0]
-    println(a.tag, b.tag, c.tag, d.tag, e.tag, f.tag, window.len)
+    @borrow head := data[..+1]
+    @borrow var tail Cell[1] = data[1..2]
+    g := head.at(0)?
+    h := tail.at(0)?
+    println(a.tag, b.tag, c.tag, d.tag, e.tag, f.tag, g.tag, h.tag, window.len)
 }
 `);
     const resolver = new Resolver(project);
@@ -57,11 +61,28 @@ func use(rows Rows<Cell, 2>, window Window) {
     assert.ok(definition(resolver, file, "at").owner === fixed);
     assert.ok(definition(resolver, file, "at", 1).owner === slice);
     assert.ok(definition(resolver, file, "at", 2).owner === slice);
+    assert.ok(definition(resolver, file, "at", 3).owner === fixed);
+    assert.ok(definition(resolver, file, "at", 4).owner === fixed);
     assert.ok(definition(resolver, file, "len", 1) === definition(resolver, file, "count"));
     const tag = definition(resolver, file, "tag");
     for (let occurrence = 1; occurrence < file.occurrences.get("tag").length; occurrence++) {
         assert.ok(definition(resolver, file, "tag", occurrence) === tag, `tag occurrence ${occurrence}`);
     }
+});
+
+test("ranged integer declarations retain bounds on hover and have no string members", async () => {
+    const { project, file } = await open(`
+from std.attributes import range
+@range(min: 1, max: 10**5)
+type UserId int32
+type UserAlias = UserId
+func read(id UserAlias) usize => id.len
+`);
+    const resolver = new Resolver(project);
+    const id = definition(resolver, file, "UserId", 1);
+    assert.equal(describe(id).signature, "@range(min: 1, max: 10**5)\ntype UserId int32");
+    assert.ok(definition(resolver, file, "range", 1) === definition(resolver, file, "range"));
+    assert.equal(resolver.resolve(file, file.occurrences.get("len")[0]), undefined);
 });
 
 test("expression bodies scope parameters and keep implementation out of hover", async () => {
