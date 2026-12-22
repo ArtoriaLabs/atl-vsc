@@ -752,7 +752,10 @@ export class Resolver {
                 }
             }
             if (open && decl.generics) {
-                const args = file.text(i + 1) === "<" ? this.typeArgs(file, i + 1) : this.inferArguments(file, open, decl);
+                const args = file.text(i + 1) === "<" ? this.typeArgs(file, i + 1) : [];
+                if (args.length < decl.generics.length) {
+                    this.inferArguments(file, open, decl, args);
+                }
                 context = { ...declared(decl, args), outer: context };
             }
             const result = this.readType(decl.file, decl.type, context);
@@ -826,30 +829,31 @@ export class Resolver {
         return isInteger(value.name) ? value : element(value);
     }
 
-    private inferArguments(file: Source, open: number, fn: Binding): Type[] {
-        const args: Type[] = [];
+    // An explicit prefix fixes only those positions. A method's own
+    // arguments and its receiver's arguments occupy separate scopes.
+    private inferArguments(file: Source, open: number, fn: Binding, args: Type[]): void {
+        const fixed = args.length;
         let j = open + 1;
         for (const param of fn.parameters ?? []) {
             if (j >= file.end(open)) {
                 break;
             }
             const spec = this.readType(param.file, param.type!);
-            this.inferType(fn, spec, this.expression(file, j), args);
+            this.inferType(fn, spec, this.expression(file, j), args, fixed);
             while (j < file.end(open) && file.text(j) !== ",") {
                 j = file.after(j);
             }
             j++;
         }
-        return args;
     }
 
-    private inferType(fn: Binding, spec: Type, value: Type, args: Type[]): void {
+    private inferType(fn: Binding, spec: Type, value: Type, args: Type[], fixed: number): void {
         const index = spec.decl ? fn.generics!.indexOf(spec.decl) : -1;
-        if (index >= 0) {
+        if (index >= fixed) {
             args[index] = value;
         } else if (spec.args && value.args) {
             for (let i = 0; i < Math.min(spec.args.length, value.args.length); i++) {
-                this.inferType(fn, spec.args[i], value.args[i], args);
+                this.inferType(fn, spec.args[i], value.args[i], args, fixed);
             }
         }
     }

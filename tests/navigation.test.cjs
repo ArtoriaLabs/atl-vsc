@@ -36,7 +36,7 @@ struct Point {
         this.x == value &&
         value >= 0
     func label(value int32) string => switch value {
-        0 => "zero",
+        (-1, 0, 1) => "small",
         _ => "other",
     }
 }
@@ -58,7 +58,7 @@ test("primitive, alias and source definitions follow the active SDK snapshots", 
 func collect(text string, value byte, offset int32) Result<@owned bytes> {
     pending data := bytes.new()?
     data.append(value)?
-    data.extend(text.trim_space().bytes())?
+    data.extend(text.trim_space().view())?
     return move(data)
 }
 `);
@@ -70,8 +70,7 @@ func collect(text string, value byte, offset int32) Result<@owned bytes> {
     }
     assert.equal(alias.file, builtin);
     assert.equal(definition(resolver, file, "bytes", 1), alias);
-    const projection = definition(resolver, file, "bytes", 2);
-    assert.notEqual(projection, alias);
+    const projection = definition(resolver, file, "view");
     assert.equal(projection.file, builtin);
     const list = definition(resolver, builtin, "List");
     const append = definition(resolver, file, "append");
@@ -165,6 +164,10 @@ func add<T UnsignedInteger>(x, y T) Result<T> => x.try_add(y)
 func apply(a, b byte) Result<byte> => a.wrap_mul(b).try_add(a)
 @pure
 func bits(x uint32) uint32 => x.wrap_mul(x).leading_zeros()
+@pure
+func parse_number<T Integer>(text string) Result<T> => T.parse(text)
+@pure
+func parse_byte(text string) Result<byte> => byte.parse(text)
 `);
     for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
         const contract = definition(resolver, file, "Integer");
@@ -178,6 +181,9 @@ func bits(x uint32) uint32 => x.wrap_mul(x).leading_zeros()
             }
         }
         assert.ok(definition(resolver, file, "leading_zeros").file === project.builtinSource());
+        const parse = definition(resolver, file, "parse");
+        assert.ok(parse.owner === contract);
+        assert.equal(definition(resolver, file, "parse", 1), parse);
     }
 });
 
@@ -186,14 +192,10 @@ test("float methods and associated types resolve through the declared SDK interf
 from std.generics import Float
 
 @pure
-func restore<T Float>(word T.Bits) T.Bits {
-    return T.from_bits(word).bits()
-}
+func restore<T Float>(word T.Bits) T.Bits => T.from_bits(word).bits()
 
 @pure
-func read(value float32) float32.Bits {
-    return value.bits()
-}
+func read(value float32) float32.Bits => value.bits()
 `);
     // There are no call sites from which to guess T.
     for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
@@ -245,6 +247,40 @@ func use(a Box<Pixel>, b Box<Label>) {
         const field = definition(resolver, file, name);
         assert.equal(definition(resolver, file, name, 1), field);
         assert.equal(definition(resolver, file, name, 2), field);
+    }
+});
+
+test("generic methods keep receiver, explicit and inferred arguments separate", async () => {
+    const { project, file } = await open(`
+from std.generics import Any
+
+struct Pixel {
+    var color uint32
+}
+struct Label {
+    var font uint32
+}
+struct Pair<A Any, B Any> {
+    var first A
+    var second B
+}
+struct Box<T Any> {
+    var value T
+
+    @pure
+    func combine<K Any, U Any>(key K, other U) Pair<T, U> => Pair<T, U>{first: this.value, second: other}
+}
+func use(a Box<Pixel>, b Box<Label>) {
+    x := a.combine<uint8>(1, b.value)
+    y := b.combine(2, a.value)
+    println(x.first.color, x.second.font, y.first.font, y.second.color)
+}
+`);
+    const resolver = new Resolver(project);
+    for (const name of ["color", "font", "combine"]) {
+        const target = definition(resolver, file, name);
+        assert.equal(definition(resolver, file, name, 1), target);
+        assert.equal(definition(resolver, file, name, 2), target);
     }
 });
 

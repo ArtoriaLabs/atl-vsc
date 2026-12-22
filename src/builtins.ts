@@ -61,8 +61,7 @@ export class Builtins {
         } else if (["List", "string", "array"].includes(type)) {
             group = "sequence";
         }
-        const direct = this.get(type + "." + name) ?? (type === "string" ? this.get("text." + name) : undefined);
-        return direct ?? this.get(group + "." + name) ?? this.get("object." + name);
+        return this.get(type + "." + name) ?? this.get(group + "." + name) ?? this.get("object." + name);
     }
 }
 
