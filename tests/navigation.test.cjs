@@ -26,6 +26,44 @@ function definition(resolver, file, word, occurrence = 0) {
     return target instanceof Intrinsic ? target.definition : target;
 }
 
+test("brackets and named arrays navigate to their source declarations", async () => {
+    const { project, file } = await open(`
+from std.collections import FixedArray as Rows, Slice
+struct Cell {
+    var tag byte
+}
+struct Window {
+    var cells Cell[2]
+    @operator(view) @pure
+    func visible() @borrow(this) Cell[] => this.cells[..]
+    @operator(len) @pure
+    func count() usize => 2
+}
+func use(rows Rows<Cell, 2>, window Window) {
+    var data Cell[2]
+    var first Slice<Cell> = rows[..1]
+    a := data.at(0)?
+    b := first.at(0)?
+    c := window[0]
+    d := window[..].at(0)?
+    e := rows[0]
+    f := data[..][0]
+    println(a.tag, b.tag, c.tag, d.tag, e.tag, f.tag, window.len)
+}
+`);
+    const resolver = new Resolver(project);
+    const fixed = definition(resolver, file, "FixedArray");
+    const slice = definition(resolver, file, "Slice");
+    assert.ok(definition(resolver, file, "at").owner === fixed);
+    assert.ok(definition(resolver, file, "at", 1).owner === slice);
+    assert.ok(definition(resolver, file, "at", 2).owner === slice);
+    assert.ok(definition(resolver, file, "len", 1) === definition(resolver, file, "count"));
+    const tag = definition(resolver, file, "tag");
+    for (let occurrence = 1; occurrence < file.occurrences.get("tag").length; occurrence++) {
+        assert.ok(definition(resolver, file, "tag", occurrence) === tag, `tag occurrence ${occurrence}`);
+    }
+});
+
 test("expression bodies scope parameters and keep implementation out of hover", async () => {
     const { project, file } = await open(`
 from std.generics import Any
@@ -71,7 +109,7 @@ func collect(text string, value byte, offset int32) Result<@owned bytes> {
     assert.equal(alias.file, builtin);
     assert.equal(definition(resolver, file, "bytes", 1), alias);
     const projection = definition(resolver, file, "view");
-    assert.equal(projection.file, builtin);
+    assert.ok(projection.owner === definition(resolver, file, "string"));
     const list = definition(resolver, builtin, "List");
     const append = definition(resolver, file, "append");
     assert.equal(append.owner, list);

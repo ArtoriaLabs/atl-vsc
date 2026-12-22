@@ -39,6 +39,8 @@ export interface Binding extends Site {
     iterators?: string[];
     cursor?: string;
     indexer?: Binding;
+    view?: Binding;
+    lengthOperator?: Binding;
     pattern?: number;
     members?: Map<string, Binding[]>;
     parameters?: Binding[];
@@ -216,7 +218,10 @@ export class Source {
                     const operator = this.attributeArgument(i, "operator");
                     if (operator !== undefined && this.text(operator) === "index") {
                         record.indexer = fn;
+                    } else if (operator !== undefined && this.text(operator) === "len") {
+                        record.lengthOperator = fn;
                     } else if (operator !== undefined && this.text(operator) === "view") {
+                        record.view = fn;
                         record.iterators ??= [this.text(fn.index)];
                     }
                 }

@@ -49,16 +49,6 @@ function unwrap(value: Type): Type {
     return value.name === "Result" ? value.args?.[0] ?? unknown : value;
 }
 
-function element(value: Type): Type {
-    if (value.alternatives) {
-        return combine(value.alternatives.map(element));
-    }
-    if (value.name === "string") {
-        return type("uint8");
-    }
-    return value.args?.at(-1) ?? unknown;
-}
-
 function memberAccess(file: Source, i: number): boolean {
     return file.text(i - 1) === "." || file.text(i - 1) === "?.";
 }
@@ -69,6 +59,7 @@ export class Resolver {
     private readonly builtin;
     private readonly integerBound?: Binding;
     private readonly library = new Map<string, Binding[]>();
+    private readonly sequences = new Map<string, Binding>();
     private readonly targets = new Map<Source, Map<number, Target[]>>();
     private readonly types = new Map<Source, Map<number, Type>>();
     private readonly macros = new Map<string, Binding[]>();
@@ -86,6 +77,17 @@ export class Resolver {
             for (const [name, entries] of sdk.imports) {
                 if (entries.some(entry => entry.exported)) {
                     this.library.set(name, project.exported(sdk, name));
+                } else if (name === "Slice" || name === "FixedArray") {
+                    // Shorthand types use private imports from the SDK.
+                    // The names still require an import in user code.
+                    for (const entry of entries) {
+                        for (const file of project.imported(sdk, entry.path)) {
+                            const decl = project.exported(file, name)[0];
+                            if (decl) {
+                                this.sequences.set(name, decl);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -339,6 +341,9 @@ export class Resolver {
             if (decl.constraint !== undefined) {
                 return this.required(decl.file, decl, owner, name, seen);
             }
+            if (name === "len" && decl.lengthOperator) {
+                return [decl.lengthOperator];
+            }
             const found = decl.members?.get(name);
             if (found) {
                 if (this.navigation && decl.kind === "interface") {
@@ -358,7 +363,9 @@ export class Resolver {
             }
         }
         let group = decl && !sdk?.includes(decl) ? decl.kind : owner.name;
-        if (decl?.kind === "type") {
+        if (decl && (this.sequences.get(owner.name) === decl || (name === "len" && decl.view))) {
+            group = "sequence";
+        } else if (decl?.kind === "type") {
             group = "string";
         } else if (decl?.kind === "interface" && this.project.inStdlib(decl.file) &&
             owner.name === "Integer") {
@@ -567,7 +574,7 @@ export class Resolver {
         }
         while (file.text(j) === "[" || file.text(j) === "?") {
             if (file.text(j) === "[") {
-                result = type("array", result);
+                result = this.sequence(result, file.text(j + 1) !== "]");
             }
             j = file.after(j);
         }
@@ -659,18 +666,56 @@ export class Resolver {
         return value;
     }
 
+    private sequence(item: Type, fixed: boolean): Type {
+        const decl = this.sequences.get(fixed ? "FixedArray" : "Slice");
+        return decl ? declared(decl, [item]) : type("array", item);
+    }
+
+    private element(value: Type): Type {
+        if (value.alternatives) {
+            return combine(value.alternatives.map(t => this.element(t)));
+        }
+        if (value.name === "string") {
+            return type("uint8");
+        }
+        if (value.decl && value.decl === this.sequences.get("FixedArray")) {
+            return value.args?.[0] ?? unknown;
+        }
+        return value.args?.at(-1) ?? unknown;
+    }
+
+    private indexed(owner: Type, range: boolean): Type {
+        const indexer = owner.decl?.indexer;
+        if (!range && indexer?.type !== undefined) {
+            return this.readType(indexer.file, indexer.type, owner);
+        }
+        const view = owner.decl?.view;
+        if (view?.type !== undefined) {
+            owner = this.readType(view.file, view.type, owner);
+        }
+        const item = this.element(owner);
+        if (range) {
+            return this.sequence(item, false);
+        }
+        return owner.name === "FrozenMap" ? type("Result", item) : item;
+    }
+
     private infer(file: Source, i: number): Type {
         const word = file.text(i);
         if (word === "?") {
             return unwrap(this.at(file, i - 1));
         }
         if (word === "]") {
-            const owner = this.at(file, file.tokens[i].pair - 1);
-            const indexer = owner.decl?.indexer;
-            if (indexer?.type !== undefined) {
-                return this.readType(indexer.file, indexer.type, owner);
+            const open = file.tokens[i].pair;
+            const owner = this.at(file, open - 1);
+            if (file.text(i + 1) === "{" && !file.switches.has(i + 1)) {
+                return this.sequence(owner, true);
             }
-            return file.text(i + 1) === "{" ? type("array", owner) : type("Result", element(owner));
+            let j = open + 1;
+            while (j < i && file.text(j) !== "..") {
+                j = file.after(j);
+            }
+            return combine(choices(owner).map(t => this.indexed(t, j < i)));
         }
         if (word === ">" && file.tokens[i].pair >= 0) {
             const open = file.tokens[i].pair;
@@ -795,7 +840,7 @@ export class Resolver {
             case "bitflags":
                 return declared(group, [receiver]);
             case "sequence":
-                return declared(group, [element(receiver)]);
+                return declared(group, [this.element(receiver)]);
             default:
                 return declared(group, receiver.args);
         }
@@ -813,7 +858,7 @@ export class Resolver {
         if (methods && (!key || methods.length > 1)) {
             const views = value.decl?.members?.get(methods[key ? 0 : methods.length - 1]);
             if (views?.length) {
-                return combine(views.map(fn => fn.type ? element(this.readType(fn.file, fn.type, value)) : unknown));
+                return combine(views.map(fn => fn.type ? this.element(this.readType(fn.file, fn.type, value)) : unknown));
             }
         }
         if (key) {
@@ -823,10 +868,10 @@ export class Resolver {
         if (next?.type !== undefined) {
             const step = this.readType(next.file, next.type, value);
             if (step.name === "Step") {
-                return element(step);
+                return this.element(step);
             }
         }
-        return isInteger(value.name) ? value : element(value);
+        return isInteger(value.name) ? value : this.element(value);
     }
 
     // An explicit prefix fixes only those positions. A method's own
