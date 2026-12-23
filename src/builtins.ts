@@ -4,7 +4,7 @@
 import { type Binding, Source } from "./source";
 
 export function isInteger(name: string): boolean {
-    return /^(?:u?int\d+|[iu]size|byte)$/.test(name);
+    return /^(?:u?int(?:8|16|32|64)|[iu]size|byte)$/.test(name);
 }
 
 export class Intrinsic {
@@ -55,13 +55,9 @@ export class Builtins {
     }
 
     member(type: string, name: string): Intrinsic | undefined {
-        let group = type;
-        if (isInteger(type)) {
-            group = "integer";
-        } else if (["List", "string", "array"].includes(type)) {
-            group = "sequence";
-        }
-        return this.get(type + "." + name) ?? this.get(group + "." + name) ?? this.get("object." + name);
+        const sequence = ["List", "string", "array"].includes(type);
+        return this.get(type + "." + name) ?? (sequence ? this.get("sequence." + name) : undefined)
+            ?? this.get("object." + name);
     }
 }
 

@@ -57,7 +57,8 @@ function memberAccess(file: Source, i: number): boolean {
 // changes in any file along an import, inheritance or return-type chain.
 export class Resolver {
     private readonly builtin;
-    private readonly integerBound?: Binding;
+    private readonly signedInteger?: Binding;
+    private readonly unsignedInteger?: Binding;
     private readonly library = new Map<string, Binding[]>();
     private readonly sequences = new Map<string, Binding>();
     private readonly frozenMap?: Binding;
@@ -74,19 +75,25 @@ export class Resolver {
         const sdk = project.builtinSource();
         this.builtin = builtins(sdk);
         if (sdk) {
-            this.integerBound = sdk.globals.get("integer")?.[0].generics?.[0];
             for (const [name, entries] of sdk.imports) {
                 if (entries.some(entry => entry.exported)) {
                     this.library.set(name, project.exported(sdk, name));
-                } else if (name === "Slice" || name === "FixedArray" || name === "FrozenMap") {
-                    // Collection syntax uses private imports from the SDK.
-                    // The names still require an import in user code.
+                } else if (["Slice", "FixedArray", "FrozenMap", "SignedInteger", "UnsignedInteger"].includes(name)) {
+                    // Syntax and primitive methods use private SDK imports.
+                    // Their names still require an import in user code.
                     for (const entry of entries) {
                         for (const file of project.imported(sdk, entry.path)) {
                             const decl = project.exported(file, name)[0];
-                            if (decl && name === "FrozenMap") {
+                            if (!decl) {
+                                continue;
+                            }
+                            if (name === "SignedInteger") {
+                                this.signedInteger = decl;
+                            } else if (name === "UnsignedInteger") {
+                                this.unsignedInteger = decl;
+                            } else if (name === "FrozenMap") {
                                 this.frozenMap = decl;
-                            } else if (decl) {
+                            } else {
                                 this.sequences.set(name, decl);
                             }
                         }
@@ -326,10 +333,13 @@ export class Resolver {
         const decl = owner.decl ?? sdk?.[0];
         // Integer arithmetic is declared once on the SDK's structural
         // contract. A concrete receiver keeps its own type for Self.
-        if (isInteger(owner.name) && this.integerBound?.constraint !== undefined) {
-            const methods = this.required(this.integerBound.file, this.integerBound, owner, name, seen);
-            if (methods.length) {
-                return methods;
+        if (isInteger(owner.name)) {
+            const bound = owner.name.startsWith("i") ? this.signedInteger : this.unsignedInteger;
+            if (bound?.constraint !== undefined) {
+                const methods = this.required(bound.file, bound, owner, name, seen);
+                if (methods.length) {
+                    return methods;
+                }
             }
         }
         if (decl && this.builtin.declarations.has(decl)) {
@@ -370,9 +380,6 @@ export class Resolver {
             group = "sequence";
         } else if (decl?.representation !== undefined && decl.file.text(decl.representation) === "string") {
             group = "string";
-        } else if (decl?.kind === "interface" && this.project.inStdlib(decl.file) &&
-            owner.name === "Integer") {
-            group = "integer";
         }
         const extension = decl && this.project.inStdlib(decl.file) && this.builtin.get(owner.name + "." + name);
         const intrinsic = extension || (owner.name && this.builtin.member(group, name));
@@ -563,7 +570,7 @@ export class Resolver {
                 result = combine(choices(result).flatMap(owner => this.membersAt(file, i, owner)
                     .map(target => this.declaredType(target, args, owner))));
             } else if (file.text(i) === "Self" && context) {
-                result = context;
+                result = context.decl?.kind === "method" && context.outer ? context.outer : context;
             } else if (targets.length) {
                 result = combine(targets.map(target => this.declaredType(target, args, context)));
             } else {
@@ -853,7 +860,6 @@ export class Resolver {
     // types are all read from the same declarations used for hover.
     private receiverContext(group: Binding, receiver: Type): Type {
         switch (group.file.text(group.index)) {
-            case "integer":
             case "bitflags":
                 return declared(group, [receiver]);
             case "sequence":

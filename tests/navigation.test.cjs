@@ -252,11 +252,17 @@ func add<T UnsignedInteger>(x, y T) Result<T> => x.try_add(y)
 @pure
 func apply(a, b byte) Result<byte> => a.wrap_mul(b).try_add(a)
 @pure
-func bits(x uint32) uint32 => x.wrap_mul(x).leading_zeros()
+func bits(x uint32) uint32 => x.wrap_mul(x).rotate_left(x).swap_bytes().leading_zeros()
+@pure
+func mask<T Integer>(x T) T => x.rotate_right(x).trailing_zeros()
 @pure
 func parse_number<T Integer>(text string) Result<T> => T.parse(text)
 @pure
 func parse_byte(text string) Result<byte> => byte.parse(text)
+@pure
+func from_int<T Integer>(x int32) Result<T> => T.try_from(T.wrap(x).swap_bytes())
+@pure
+func from_byte(x int32) Result<uint32> => uint32.try_from(byte.wrap(x).mul_high(5))
 `);
     for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
         const contract = definition(resolver, file, "Integer");
@@ -269,10 +275,18 @@ func parse_byte(text string) Result<byte> => byte.parse(text)
                 assert.ok(definition(resolver, file, name, occurrence) === method);
             }
         }
-        assert.ok(definition(resolver, file, "leading_zeros").file === project.builtinSource());
-        const parse = definition(resolver, file, "parse");
-        assert.ok(parse.owner === contract);
-        assert.equal(definition(resolver, file, "parse", 1), parse);
+        for (const name of ["leading_zeros", "trailing_zeros", "rotate_left", "rotate_right", "swap_bytes"]) {
+            const method = definition(resolver, file, name);
+            assert.ok(method.owner === contract);
+            assert.ok(describe(method).documentation);
+        }
+        for (const name of ["parse", "wrap", "try_from"]) {
+            const method = definition(resolver, file, name);
+            assert.ok(method.owner === contract);
+            assert.equal(definition(resolver, file, name, 1), method);
+        }
+        assert.equal(definition(resolver, file, "swap_bytes", 1).owner, contract);
+        assert.equal(definition(resolver, file, "mul_high").kind, "method");
     }
 });
 
@@ -438,7 +452,9 @@ func partial_condition<A Plain, B Plain>(value A) {
     assert.equal(resolver.resolve(file, reads[3])?.owner, source);
     assert.equal(resolver.resolve(file, reads[4]), undefined);
     assert.equal(describe(definition(resolver, file, "CAP", 1)).signature, "const CAP usize");
-    assert.equal(definition(resolver, file, "leading_zeros").file, project.builtinSource());
+    const count = definition(resolver, file, "leading_zeros");
+    assert.equal(count.owner.file.text(count.owner.index), "Integer");
+    assert.ok(project.inStdlib(count.file));
     for (const index of file.occurrences.get("unfinished")) {
         assert.equal(resolver.resolve(file, index), undefined);
     }
