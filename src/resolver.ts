@@ -60,6 +60,7 @@ export class Resolver {
     private readonly integerBound?: Binding;
     private readonly library = new Map<string, Binding[]>();
     private readonly sequences = new Map<string, Binding>();
+    private readonly frozenMap?: Binding;
     private readonly targets = new Map<Source, Map<number, Target[]>>();
     private readonly types = new Map<Source, Map<number, Type>>();
     private readonly macros = new Map<string, Binding[]>();
@@ -77,13 +78,15 @@ export class Resolver {
             for (const [name, entries] of sdk.imports) {
                 if (entries.some(entry => entry.exported)) {
                     this.library.set(name, project.exported(sdk, name));
-                } else if (name === "Slice" || name === "FixedArray") {
-                    // Shorthand types use private imports from the SDK.
+                } else if (name === "Slice" || name === "FixedArray" || name === "FrozenMap") {
+                    // Collection syntax uses private imports from the SDK.
                     // The names still require an import in user code.
                     for (const entry of entries) {
                         for (const file of project.imported(sdk, entry.path)) {
                             const decl = project.exported(file, name)[0];
-                            if (decl) {
+                            if (decl && name === "FrozenMap") {
+                                this.frozenMap = decl;
+                            } else if (decl) {
                                 this.sequences.set(name, decl);
                             }
                         }
@@ -595,8 +598,21 @@ export class Resolver {
             }
             return unknown;
         }
-        if (file.text(start) === "{") {
-            return type("FrozenMap");
+        if (file.text(start) === "{" && this.frozenMap) {
+            // As in the compiler, only the first pair determines the
+            // arguments. Skip nested calls and incomplete editor input.
+            const end = file.end(start);
+            for (let j = start + 1; j < end && file.text(j) !== ","; j = file.after(j)) {
+                if (file.text(j) === ":" && j + 1 < end) {
+                    const key = this.expression(file, start + 1);
+                    const value = this.expression(file, j + 1);
+                    return declared(this.frozenMap, [key, value]);
+                }
+            }
+            return declared(this.frozenMap);
+        }
+        if (file.text(start) === "-" && /^\d/.test(file.text(start + 1))) {
+            return this.at(file, start + 1);
         }
         if (file.text(start) === 'f"') {
             let last = start;
@@ -697,7 +713,7 @@ export class Resolver {
         if (access !== "index") {
             return this.sequence(item, access === "window");
         }
-        return owner.name === "FrozenMap" ? type("Result", item) : item;
+        return item;
     }
 
     private infer(file: Source, i: number): Type {

@@ -26,6 +26,36 @@ function definition(resolver, file, word, occurrence = 0) {
     return target instanceof Intrinsic ? target.definition : target;
 }
 
+test("inferred const maps use the SDK record without introducing a global name", async () => {
+    const { project, file } = await open(`
+from std.collections.frozen import FrozenMap as Commands
+enum State: byte {
+    idle, active
+    @pure
+    func running() bool => this == active
+}
+struct FrozenMap {
+    var local bool
+}
+const actions := {"run": State.active, "stop": State.idle}
+func use(local_map FrozenMap, other Commands<string, State>) Result {
+    status := actions["run"]?
+    println(status.running(), other.contains("test"), actions.contains("run"), local_map.local)
+    for key, value in actions.entries() {
+        println(key, value.running())
+    }
+}
+`);
+    const resolver = new Resolver(project);
+    const member = definition(resolver, file, "contains");
+    assert.ok(member === definition(resolver, file, "contains", 1));
+    assert.ok(member.owner === definition(resolver, file, "entries").owner);
+    assert.ok(member.owner !== definition(resolver, file, "local").owner);
+    const method = definition(resolver, file, "running");
+    assert.ok(method === definition(resolver, file, "running", 1));
+    assert.ok(method === definition(resolver, file, "running", 2));
+});
+
 test("brackets and named arrays navigate to their source declarations", async () => {
     const { project, file } = await open(`
 from std.collections import FixedArray as Rows, Slice
