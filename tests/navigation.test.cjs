@@ -241,6 +241,31 @@ func show(text string) {
     assert.equal(definition(resolver, file, "index", 1), definition(resolver, file, "index"));
 });
 
+test("flag methods resolve to shared source while Self keeps the actual receiver", async () => {
+    const { project, file } = await open(`
+from std.generics import BitFlags
+
+bitflags Access {
+    read, write
+    @pure
+    func readable() bool => this.has(read)
+}
+@pure
+func any_left<F BitFlags>(set F, removed F) bool => set.without(removed).has_any(set)
+@pure
+func check(set Access) bool => set.without(Access.write).readable() && set.has_any(Access.read)
+`);
+    for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
+        const method = definition(resolver, file, "without");
+        assert.ok(method === definition(resolver, file, "without", 1));
+        assert.ok(method.owner === definition(resolver, file, "has").owner);
+        assert.ok(method.owner === definition(resolver, file, "has_any").owner);
+        assert.ok(method.owner === definition(resolver, file, "has_any", 1).owner);
+        assert.ok(resolver.resolve(method.file, method.type) === method.owner);
+        assert.ok(definition(resolver, file, "readable", 1) === definition(resolver, file, "readable"));
+    }
+});
+
 test("integer methods share their declared contract and preserve Self", async () => {
     const { project, file } = await open(`
 from std.generics import Integer, SignedInteger, UnsignedInteger

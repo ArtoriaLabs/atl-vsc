@@ -59,6 +59,8 @@ export class Resolver {
     private readonly builtin;
     private readonly signedInteger?: Binding;
     private readonly unsignedInteger?: Binding;
+    private readonly bitFlags?: Binding;
+    private readonly flagMethods?: Binding;
     private readonly library = new Map<string, Binding[]>();
     private readonly sequences = new Map<string, Binding>();
     private readonly frozenMap?: Binding;
@@ -78,7 +80,13 @@ export class Resolver {
             for (const [name, entries] of sdk.imports) {
                 if (entries.some(entry => entry.exported)) {
                     this.library.set(name, project.exported(sdk, name));
-                } else if (["Slice", "FixedArray", "FrozenMap", "SignedInteger", "UnsignedInteger"].includes(name)) {
+                } else if (name === "flags") {
+                    for (const entry of entries) {
+                        for (const file of project.imported(sdk, entry.path)) {
+                            this.flagMethods = file.globals.get("FlagSet")?.[0];
+                        }
+                    }
+                } else if (["Slice", "FixedArray", "FrozenMap", "SignedInteger", "UnsignedInteger", "BitFlags"].includes(name)) {
                     // Syntax and primitive methods use private SDK imports.
                     // Their names still require an import in user code.
                     for (const entry of entries) {
@@ -91,6 +99,8 @@ export class Resolver {
                                 this.signedInteger = decl;
                             } else if (name === "UnsignedInteger") {
                                 this.unsignedInteger = decl;
+                            } else if (name === "BitFlags") {
+                                this.bitFlags = decl;
                             } else if (name === "FrozenMap") {
                                 this.frozenMap = decl;
                             } else {
@@ -170,7 +180,7 @@ export class Resolver {
         }
         if (word === "Self") {
             const contract = file.enclosing(i, records);
-            if (contract?.kind === "interface") {
+            if (contract && ["interface", "bitflags", "enum"].includes(contract.kind)) {
                 return contract;
             }
         }
@@ -363,6 +373,12 @@ export class Resolver {
                     return [...found, ...this.implementers(decl).flatMap(t => t.members?.get(name) ?? [])];
                 }
                 return found;
+            }
+            if (decl.kind === "bitflags" || decl === this.bitFlags) {
+                const shared = this.flagMethods?.members?.get(name)?.filter(item => item.kind === "method");
+                if (shared?.length) {
+                    return shared;
+                }
             }
             if (decl.bases && decl.kind !== "enum" && decl.kind !== "bitflags") {
                 const inherited = decl.bases.flatMap(base => choices(this.readType(decl.file, base, owner))
@@ -860,8 +876,6 @@ export class Resolver {
     // types are all read from the same declarations used for hover.
     private receiverContext(group: Binding, receiver: Type): Type {
         switch (group.file.text(group.index)) {
-            case "bitflags":
-                return declared(group, [receiver]);
             case "sequence":
                 return declared(group, [this.element(receiver)]);
             default:
