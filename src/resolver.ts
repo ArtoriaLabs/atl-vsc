@@ -60,6 +60,7 @@ export class Resolver {
     private readonly signedInteger?: Binding;
     private readonly unsignedInteger?: Binding;
     private readonly bitFlags?: Binding;
+    private readonly oneOf?: Binding;
     private readonly flagMethods?: Binding;
     private readonly library = new Map<string, Binding[]>();
     private readonly sequences = new Map<string, Binding>();
@@ -86,7 +87,7 @@ export class Resolver {
                             this.flagMethods = file.globals.get("FlagSet")?.[0];
                         }
                     }
-                } else if (["Slice", "FixedArray", "FrozenMap", "SignedInteger", "UnsignedInteger", "BitFlags"].includes(name)) {
+                } else if (["Slice", "FixedArray", "FrozenMap", "SignedInteger", "UnsignedInteger", "BitFlags", "OneOf"].includes(name)) {
                     // Syntax and primitive methods use private SDK imports.
                     // Their names still require an import in user code.
                     for (const entry of entries) {
@@ -101,6 +102,8 @@ export class Resolver {
                                 this.unsignedInteger = decl;
                             } else if (name === "BitFlags") {
                                 this.bitFlags = decl;
+                            } else if (name === "OneOf") {
+                                this.oneOf = decl;
                             } else if (name === "FrozenMap") {
                                 this.frozenMap = decl;
                             } else {
@@ -213,6 +216,13 @@ export class Resolver {
         }
         if (file.text(open - 2) === "@") {
             const attr = file.text(open - 1);
+            if (attr === "each" && file.text(i - 1) === ":") {
+                const owner = file.enclosing(i, records);
+                const hooks = owner?.members?.get(word)?.filter(item => item.kind === "method");
+                if (hooks?.length) {
+                    return hooks;
+                }
+            }
             const option = this.builtin.get(attr + "." + word);
             if (option?.kind === "enumMember") {
                 return option;
@@ -374,8 +384,9 @@ export class Resolver {
                 }
                 return found;
             }
-            if (decl.kind === "bitflags" || decl === this.bitFlags) {
-                const shared = this.flagMethods?.members?.get(name)?.filter(item => item.kind === "method");
+            if (decl.kind === "bitflags" || decl === this.bitFlags || decl.kind === "oneof") {
+                const source = decl.kind === "oneof" ? this.oneOf : this.flagMethods;
+                const shared = source?.members?.get(name)?.filter(item => item.kind === "method");
                 if (shared?.length) {
                     return shared;
                 }

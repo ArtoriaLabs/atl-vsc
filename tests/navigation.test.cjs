@@ -266,6 +266,46 @@ func check(set Access) bool => set.without(Access.write).readable() && set.has_a
     }
 });
 
+test("console functions and repetition hooks navigate to their ATL bodies", async () => {
+    const { project, file } = await open(`
+func newline() => println()
+struct Output {
+    @each(between: comma, after: newline)
+    func add(value string) => print(value)
+
+    func comma() => print(",")
+}
+func main() => eprintln("done")
+`);
+    for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
+        const output = definition(resolver, file, "println").file;
+        assert.ok(output.path.endsWith(join("io", "console.atl")));
+        assert.equal(output, definition(resolver, file, "print").file);
+        assert.equal(output, definition(resolver, file, "eprintln").file);
+        assert.equal(definition(resolver, file, "comma"), definition(resolver, file, "comma", 1));
+        assert.equal(definition(resolver, file, "newline"), definition(resolver, file, "newline", 1));
+    }
+});
+
+test("oneof case names resolve to the imported constraint on generic and concrete receivers", async () => {
+    const { project, file } = await open(`
+from std.generics import OneOf
+oneof Message {
+    Start
+    Data(string)
+}
+@pure
+func describe<T OneOf>(@borrow value T) string => value.variant_name()
+@pure
+func describe_message(value Message) string => value.variant_name()
+`);
+    for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
+        const method = definition(resolver, file, "variant_name");
+        assert.equal(method.owner, definition(resolver, file, "OneOf", 1));
+        assert.equal(method, definition(resolver, file, "variant_name", 1));
+    }
+});
+
 test("integer methods share their declared contract and preserve Self", async () => {
     const { project, file } = await open(`
 from std.generics import Integer, SignedInteger, UnsignedInteger
