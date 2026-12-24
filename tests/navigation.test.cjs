@@ -287,7 +287,7 @@ func main() => eprintln("done")
     }
 });
 
-test("oneof case names resolve to the imported constraint on generic and concrete receivers", async () => {
+test("oneof names and tags resolve to the same constraint for generic and concrete receivers", async () => {
     const { project, file } = await open(`
 from std.generics import OneOf
 oneof Message {
@@ -298,11 +298,57 @@ oneof Message {
 func describe<T OneOf>(@borrow value T) string => value.variant_name()
 @pure
 func describe_message(value Message) string => value.variant_name()
+@pure
+func tag<T OneOf>(@borrow value T) usize => value.variant_tag()
+@pure
+func message_tag(value Message) usize => value.variant_tag()
 `);
     for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
-        const method = definition(resolver, file, "variant_name");
-        assert.equal(method.owner, definition(resolver, file, "OneOf", 1));
-        assert.equal(method, definition(resolver, file, "variant_name", 1));
+        for (const name of ["variant_name", "variant_tag"]) {
+            const method = definition(resolver, file, name);
+            assert.equal(method.owner, definition(resolver, file, "OneOf", 1));
+            assert.equal(method, definition(resolver, file, name, 1));
+        }
+    }
+});
+
+test("typed operations preserve the key family in method navigation", async () => {
+    const { project, file } = await open(`
+from std.generics import TypeKey, type_id, Integer
+struct Packets {}
+type Read = func() int32
+@pure
+func code<T Integer>() int32 => 42
+func main() {
+    key := TypeKey<Packets>.of<byte>()
+    if read := key.resolve<Read>(code) {
+        println(read(), key.id() == type_id<byte>())
+    }
+}
+`);
+    for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
+        const family = definition(resolver, file, "TypeKey", 1);
+        for (const name of ["of", "id", "resolve"]) {
+            assert.equal(definition(resolver, file, name).owner, family);
+        }
+        assert.equal(definition(resolver, file, "type_id", 1).file, family.file);
+        assert.equal(definition(resolver, file, "code", 1), definition(resolver, file, "code"));
+    }
+});
+
+test("global Error resolves to its library declaration and factories", async () => {
+    const { project, file } = await open(`
+@pure
+func failure(@static label string) @owned Error => Error.literal(label)
+@pure
+func native_failure(code int32) @owned Error => Error.Native(code)
+`);
+    for (const resolver of [new Resolver(project), new Resolver(project, false)]) {
+        const error = definition(resolver, file, "Error");
+        assert.notEqual(error.file, project.builtinSource());
+        assert.equal(error, definition(resolver, file, "Error", 1));
+        assert.equal(error, definition(resolver, file, "literal").owner);
+        assert.equal(error, definition(resolver, file, "Native").owner);
     }
 });
 
